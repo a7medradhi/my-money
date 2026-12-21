@@ -87,6 +87,10 @@ export function makeEngine(state) {
 
   // ---------- Hangouts ----------
   const hangBal = (to = today) => (+S.hangOpening || 0) + accrued(to, 'hangout') - sumBy(hangExp.filter(e => e.date <= to), e => e.amount);
+  const hangRows = key => periodSplit(key).days.filter(d => d >= S.trackStart && (isHangSplit(d) || hangExp.some(e => e.date === d))).map(d => {
+    const added = budgetOn(d).hangout, spent = sumBy(hangExp.filter(e => e.date === d), e => e.amount);
+    return { date: d, added, spent, hang: isHangSplit(d), bal: d <= today ? hangBal(d) : null };
+  });
   const hangLeft = () => (+S.hangOpening || 0) + accrued(curEnd(), 'hangout') - sumBy(hangExp, e => e.amount);
   const nextHangDay = (from = today) => { for (let d = from, i = 0; i < 400; d = addDays(d, 1), i++) if (isHangSplit(d)) return d; return null; };
   const hangDaysOf = key => periodSplit(key).days.filter(isHangSplit).filter(d => d >= S.trackStart).map(d => {
@@ -212,8 +216,8 @@ export function makeEngine(state) {
   const sharedHangouts = () => {
     const k = currentKey, nd = nextHangDay(today);
     const recent = [...hangExp].sort((a, b) => a.date < b.date ? 1 : -1).slice(0, 30).map(e => ({ date: e.date, amount: r3(e.amount), note: e.note || '' }));
-    const pd = hangDaysOf(k); return { balance: r3(hangLeft()), periodTotal: r3(pd.reduce((a, d) => a + d.share, 0)), periodDays: pd.length, spentPeriod: r3(sumBy(hangExp.filter(e => e.date >= period(k).start && e.date <= period(k).end), e => e.amount)), nextDay: nd, nextShare: nd ? r3(periodSplit(periodKeyFor(nd)).share) : 0, weekday: WEEKDAYS[hangWd(today)], period: period(k).label, periodEnd: period(k).end, upcoming: hangDaysOf(k).filter(d => d.date >= today).map(d => ({ date: d.date, share: r3(d.share) })), recent };
+    const pd = hangDaysOf(k); return { balance: r3(hangBal()), periodLeft: r3(hangLeft()), rows: hangRows(k).map(r => ({ date: r.date, added: r3(r.added), spent: r3(r.spent), bal: r.bal == null ? null : r3(r.bal) })), periodTotal: r3(pd.reduce((a, d) => a + d.share, 0)), periodDays: pd.length, spentPeriod: r3(sumBy(hangExp.filter(e => e.date >= period(k).start && e.date <= period(k).end), e => e.amount)), nextDay: nd, nextShare: nd ? r3(periodSplit(periodKeyFor(nd)).share) : 0, weekday: WEEKDAYS[hangWd(today)], period: period(k).label, periodEnd: period(k).end, upcoming: hangDaysOf(k).filter(d => d.date >= today).map(d => ({ date: d.date, share: r3(d.share) })), recent };
   };
 
-  return { S, today, items, curEnd, dailyLeft, dailyDaysLeft, spentDaily, hangLeft, isHangSplit, period, periodKeyFor, currentKey, firstKey, planFor, versions, isHang, hangWd, periodSplit, budgetOn, dailyBal, owedPeople, owedTotal, dailyRows, hangBal, nextHangDay, hangDaysOf, liabs, liabStatus, liabPays, autoSchedule, goals, goalSim, goalOuts, goalContribFor, fixedMonthly, linesFor, cats, catOwing, cardSummary, cardMonth, sharedHangouts, K };
+  return { S, today, items, hangRows, curEnd, dailyLeft, dailyDaysLeft, spentDaily, hangLeft, isHangSplit, period, periodKeyFor, currentKey, firstKey, planFor, versions, isHang, hangWd, periodSplit, budgetOn, dailyBal, owedPeople, owedTotal, dailyRows, hangBal, nextHangDay, hangDaysOf, liabs, liabStatus, liabPays, autoSchedule, goals, goalSim, goalOuts, goalContribFor, fixedMonthly, linesFor, cats, catOwing, cardSummary, cardMonth, sharedHangouts, K };
 }

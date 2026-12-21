@@ -208,8 +208,8 @@ function pgHome() {
    <div class="mute" style="font-size:13.5px">Day ${elapsed} of ${p.days} of your ${monthLabel(k)} salary</div></div>
   ${payday ? `<div class="note good tap" data-a="go" data-p="budget" data-v="check"><b>Payday checklist:</b> ${done} of ${chkKeys.length} budgets moved. Tap to tick them off →</div>` : ''}
   <div class="tiles">
-   <div class="tile tap" data-a="go" data-p="daily"><div class="ic bg-daily">☕️</div><div class="tl">Daily money left</div><div class="tv n ${neg(dLeft)}">${fmt(dLeft)}</div><div class="ts">${dLeft >= 0 ? `≈ ${fmt(days ? dLeft / days : dLeft)} a day for ${days} day${days === 1 ? '' : 's'}` : 'Overspent — next salary covers it'}</div></div>
-   <div class="tile tap" data-a="go" data-p="out"><div class="ic bg-out">🌙</div><div class="tl">Outings money</div><div class="tv n ${neg(oLeft)}">${fmt(oLeft)}</div><div class="ts">${nh ? `${niceDate(nh)} adds ${fmt(E.periodSplit(E.periodKeyFor(nh)).share)}` : ''}</div></div>
+   <div class="tile tap" data-a="go" data-p="daily"><div class="ic bg-daily">☕️</div><div class="tl">Daily · today</div><div class="tv n ${neg(E.dailyBal())}">${fmt(E.dailyBal())}</div><div class="ts">${fmt(dLeft)} left until payday</div></div>
+   <div class="tile tap" data-a="go" data-p="out"><div class="ic bg-out">🌙</div><div class="tl">Outings · today</div><div class="tv n ${neg(E.hangBal())}">${fmt(E.hangBal())}</div><div class="ts">${nh ? `${niceDate(nh)} adds ${fmt(E.periodSplit(E.periodKeyFor(nh)).share)}` : ''}</div></div>
    <div class="tile tap" data-a="go" data-p="card"><div class="ic bg-card">💳</div><div class="tl">Owed on card</div><div class="tv n">${fmt(c.total)}</div><div class="ts">${c.due ? `Due ${niceDate(c.due)} · ${c.daysToDue}d` : ''}</div></div>
    <div class="tile tap" data-a="go" data-p="save"><div class="ic bg-save">🐷</div><div class="tl">Saved</div><div class="tv n">${fmt(totalSaved)}</div><div class="ts">${E.goals().length} savings pots</div></div>
    ${debts.length ? `<div class="tile wide tap" data-a="go" data-p="debts"><div style="display:flex;gap:12px;align-items:center"><div class="ic bg-debt" style="margin:0">📉</div><div class="tl" style="flex:1">What I still owe</div></div>
@@ -295,34 +295,34 @@ function addLine(group) {
 }
 
 // ---------- DAILY ----------
+function balTable(rows, cols, tapAct) {
+  return `<div class="card" style="padding:6px 10px"><table><tr>${cols.map(c => `<th>${c}</th>`).join('')}</tr>${rows.join('') || `<tr><td colspan="${cols.length}" class="mute">Nothing yet</td></tr>`}</table></div>`;
+}
 function pgDaily() {
-  const left = E.dailyLeft(), days = E.dailyDaysLeft(), owed = E.owedTotal(), np = E.period(addMonths(E.currentKey, 1));
-  const today = E.today, b = E.budgetOn(today).daily, spentToday = E.K('daily').filter(e => e.date === today).reduce((a, e) => a + +e.amount, 0);
+  const today = E.today, bal = E.dailyBal(), left = E.dailyLeft(), days = E.dailyDaysLeft(), owed = E.owedTotal();
+  const b = E.budgetOn(today).daily, spentToday = E.K('daily').filter(e => e.date === today).reduce((a, e) => a + +e.amount, 0);
+  const tomorrow = addDays(today, 1), tb = E.budgetOn(tomorrow).daily;
   const people = E.owedPeople().filter(p => Math.abs(p.outstanding) > 0.0004);
-  const pct = Math.max(0, Math.min(1, left / (E.periodSplit(E.currentKey).dailyTotal || 1)));
-  const byDay = {}; E.K('daily').forEach(e => (byDay[e.date] = byDay[e.date] || []).push(e));
-  const daysList = Object.keys(byDay).sort().reverse().slice(0, 10);
-  let table = '';
-  if (ui.dailyTable) {
-    const k = ui.dailyKey || E.currentKey, rows = E.dailyRows(k);
-    table = `<div class="persw"><button data-a="dper" data-d="-1">‹</button><div class="pc"><b>${monthLabel(k)} salary</b><span>${niceDate(E.period(k).start)} → ${niceDate(E.period(k).end)}</span></div><button data-a="dper" data-d="1">›</button></div>
-     <div class="card" style="padding:8px 10px"><table><tr><th>Day</th><th>Allowed</th><th>Spent</th><th>Balance</th></tr>${rows.map(r => `<tr class="${r.date === today ? 'today' : ''} tap" data-a="day" data-d="${r.date}"><td>${niceDate(r.date)}${r.hang ? ' 🌙' : ''}</td><td class="n">${r.budget ? fmt(r.budget) : '–'}</td><td class="n">${r.actual ? fmt(r.actual) : (r.bal == null ? '' : '–')}</td><td class="n ${neg(r.bal)}">${r.bal == null ? '' : fmt(r.bal)}</td></tr>`).join('')}</table>
-     <p class="mute" style="font-size:13px;margin:8px 4px">Balance = what you'd have if you stopped at that day. 🌙 = outing day (its money is in Outings).</p></div>`;
-  }
+  const k = ui.dailyKey || E.currentKey, rows = E.dailyRows(k);
+  const sentence = bal >= 0 ? `You can still spend this today. Whatever is left carries to tomorrow${tb ? `, which adds ${fmt(tb)} → <b>${fmt(bal + tb)}</b>` : ''}.`
+    : `You're <b>${fmt(-bal)}</b> over today. It carries to tomorrow${tb ? `, which adds ${fmt(tb)} → <b>${fmt(bal + tb)}</b>` : ''}.`;
+  const tr = rows.map(r => `<tr class="${r.date === today ? 'today' : ''} tap" data-a="day" data-d="${r.date}"><td>${niceDate(r.date)}${r.hang ? ' 🌙' : ''}</td><td class="n">${r.budget ? fmt(r.budget) : '–'}</td><td class="n">${r.actual ? fmt(r.actual) : (r.bal == null ? '' : '–')}</td><td class="n ${neg(r.bal)}"><b>${r.bal == null ? '' : fmt(r.bal)}</b></td></tr>`);
   return { title: 'Daily', eyebrow: 'My daily spending', html: `
-  <div class="hero c-daily"><div class="k">Left until payday</div><div class="v n">${fmt(left)}<small>BD</small></div>
-   <div class="s">${left >= 0 ? `You can spend about <b>${fmt(days ? left / days : left)}</b> a day for the next ${days} day${days === 1 ? '' : 's'}.` : `You're <b>${fmt(-left)}</b> over. Next salary's daily money will cover it.`}</div>
-   <div class="meter"><i style="width:${pct * 100}%"></i></div><div class="s" style="font-size:13.5px">Next salary ${niceDate(np.start)} · unused money carries over</div></div>
+  <div class="hero c-daily"><div class="two">
+    <div><div class="k">Today · ${niceDate(today)}</div><div class="v2 n">${fmt(bal)}</div><div class="s" style="font-size:13px">total you can spend today</div></div>
+    <div><div class="k">Whole period</div><div class="v2 n">${fmt(left)}</div><div class="s" style="font-size:13px">left until payday ${niceDate(E.period(addMonths(E.currentKey, 1)).start)}</div></div></div>
+   <div class="s" style="margin-top:12px">${sentence}</div></div>
   <div class="tiles">
-   <div class="tile"><div class="tl">Spent today</div><div class="tv n ${spentToday > b + 0.0004 ? 'neg' : ''}">${fmt(spentToday)}</div><div class="ts">${E.isHangSplit(today) ? 'Outing day — no daily allowance' : `of ${fmt(b)} for today`}</div></div>
-   <div class="tile ${owed > 0.0004 ? '' : ''}"><div class="tl">If everyone pays me back</div><div class="tv n ${neg(left + owed)}">${fmt(left + owed)}</div><div class="ts">${owed > 0.0004 ? `${fmt(owed)} is owed to you` : 'Nobody owes you'}</div></div>
+   <div class="tile"><div class="tl">Spent today</div><div class="tv n ${spentToday > b + 0.0004 ? 'neg' : ''}">${fmt(spentToday)}</div><div class="ts">${E.isHangSplit(today) ? 'Outing day — no daily allowance' : `today's allowance ${fmt(b)}`}</div></div>
+   <div class="tile"><div class="tl">Per day until payday</div><div class="tv n ${neg(left)}">${left >= 0 && days ? fmt(left / days) : '–'}</div><div class="ts">${days} day${days === 1 ? '' : 's'} left incl. today</div></div>
   </div>
   <button class="btn c-daily" data-a="addDaily">＋ Add daily spending</button>
-  ${people.length ? `<div class="sec"><h2>🤝 Owed to me</h2></div><div class="list">${people.map(p => `<div class="item tap" data-a="person" data-n="${esc(p.name)}"><div class="ic bg-daily">${esc(p.name[0].toUpperCase())}</div><div class="tx"><div class="t1">${esc(p.name)}</div><div class="t2">Tap when they pay you back</div></div><div class="am">${N(p.outstanding)}</div><span class="chev">›</span></div>`).join('')}</div>` : ''}
-  <div class="sec"><h2>Recent</h2><button class="lnk" data-a="dtable">${ui.dailyTable ? 'Hide day by day' : 'Day by day'}</button></div>
-  ${table}
-  ${daysList.map(d => `<div class="mute" style="font-size:13.5px;font-weight:600;margin:14px 6px 4px">${d === today ? 'Today' : niceDate(d)} · ${fmt(byDay[d].reduce((a, e) => a + +e.amount, 0))}</div>
-   <div class="list" style="margin-top:0">${byDay[d].map(e => `<div class="item tap" data-a="edit" data-id="${e.id}"><div class="ic bg-daily">☕️</div><div class="tx"><div class="t1">${esc(nt(e.note) || 'Daily spending')}</div>${e.owedBy ? `<div class="t2">🤝 ${esc(e.owedBy)} owes ${fmt(e.owedAmt)}</div>` : ''}</div><div class="am">${N(e.amount)}</div></div>`).join('')}</div>`).join('') || '<div class="list"><div class="empty">No spending yet.</div></div>'}` };
+  ${people.length ? `<div class="sec"><h2>🤝 Owed to me</h2></div><div class="list">${people.map(p => `<div class="item tap" data-a="person" data-n="${esc(p.name)}"><div class="ic bg-daily">${esc(p.name[0].toUpperCase())}</div><div class="tx"><div class="t1">${esc(p.name)}</div><div class="t2">Tap when they pay you back</div></div><div class="am">${N(p.outstanding)}</div><span class="chev">›</span></div>`).join('')}</div>
+   <p class="mute" style="font-size:14px;margin:6px">If everyone pays you back, today's balance would be <b class="n">${fmt(bal + owed)}</b>.</p>` : ''}
+  <div class="sec"><h2>📅 Day by day</h2></div>
+  <div class="persw"><button data-a="dper" data-d="-1">‹</button><div class="pc"><b>${monthLabel(k)} salary</b><span>${niceDate(E.period(k).start)} → ${niceDate(E.period(k).end)}</span></div><button data-a="dper" data-d="1">›</button></div>
+  ${balTable(tr, ['Day', 'Allowance', 'Spent', 'Balance'])}
+  <p class="mute" style="font-size:13px;margin:4px 6px">Balance carries from day to day, even below zero. Tap a day to see or add spending. 🌙 = outing day (its money goes to Outings).</p>` };
 }
 function dailyForm(e = {}) {
   const people = [...new Set(E.owedPeople().map(p => p.name))];
@@ -367,20 +367,28 @@ function daySheet(d) {
 
 // ---------- OUTINGS ----------
 function outBody(s, owner) {
-  const bal = s.balance, first = s.nextDay;
-  const sentence = s.periodDays === 0 && bal === 0 ? `Outings get their own money from your next salary. Each ${s.weekday} adds <b>${fmt(s.nextShare)}</b>.`
-    : bal >= 0 ? `You have <b>${fmt(bal)}</b> for outings until the next salary. Any day of the week can use it.` : `You've spent <b>${fmt(-bal)}</b> ahead. It will come out of the next outings money.`;
-  return `<div class="hero c-out"><div class="k">Outings money</div><div class="v n">${fmt(bal)}<small>BD</small></div><div class="s">${sentence}</div>
-    ${s.periodTotal ? `<div class="meter"><i style="width:${Math.max(0, Math.min(100, bal / s.periodTotal * 100))}%"></i></div><div class="s" style="font-size:13.5px">${fmt(s.spentPeriod)} spent of ${fmt(s.periodTotal)} this salary</div>` : ''}</div>
+  const bal = s.balance, today = E ? E.today : new Date().toISOString().slice(0, 10);
+  const nxt = s.nextDay && s.nextDay > today ? s.nextDay : null;
+  const sentence = (bal >= 0 ? `Available for outings today.` : `You've spent <b>${fmt(-bal)}</b> ahead.`) + (s.nextDay ? ` ${s.nextDay === today ? 'Today' : niceDate(s.nextDay)} adds <b>${fmt(s.nextShare)}</b>${s.nextDay === today ? ' (already included)' : ` → <b>${fmt(bal + s.nextShare)}</b>`}.` : '');
+  const rows = (s.rows || []).map(r => `<tr class="${r.date === today ? 'today' : ''}"><td>${niceDate(r.date)}${r.added ? ' 🌙' : ''}</td><td class="n">${r.added ? fmt(r.added) : '–'}</td><td class="n">${r.spent ? fmt(r.spent) : (r.bal == null ? '' : '–')}</td><td class="n ${neg(r.bal)}"><b>${r.bal == null ? '' : fmt(r.bal)}</b></td></tr>`);
+  return `<div class="hero c-out"><div class="two">
+    <div><div class="k">Today</div><div class="v2 n">${fmt(bal)}</div><div class="s" style="font-size:13px">total for outings today</div></div>
+    <div><div class="k">Whole period</div><div class="v2 n">${fmt(s.periodLeft ?? bal)}</div><div class="s" style="font-size:13px">left until payday</div></div></div>
+   <div class="s" style="margin-top:12px">${sentence}</div>
+    ${s.periodTotal ? `<div class="s" style="font-size:13.5px;margin-top:10px;opacity:.85">This salary: ${fmt(s.periodTotal)} over ${s.periodDays} ${esc(s.weekday)}s · ${fmt(s.spentPeriod)} spent</div>` : ''}</div>
    ${owner ? '<button class="btn c-out" data-a="addOut">＋ Add an outing</button>' : ''}
-   ${s.upcoming?.length || first ? `<div class="sec"><h2>🗓 ${esc(s.weekday)}s</h2></div><div class="chips">${(s.upcoming?.length ? s.upcoming : [{ date: first, share: s.nextShare }]).map(u => `<div class="chip"><b>${niceDate(u.date)}</b><span>+${fmt(u.share)}</span></div>`).join('')}</div>` : ''}
+   <div class="sec"><h2>📅 Day by day</h2><span class="mute" style="font-size:14px">${esc(s.period || '')}</span></div><!--PER-->
+   ${s.rows?.length ? balTable(rows, ['Day', 'Added', 'Spent', 'Balance']) : `<div class="list"><div class="empty">Outings get their own money from the next salary. Each ${esc(s.weekday)} adds ${fmt(s.nextShare)}.</div></div>`}
+   <p class="mute" style="font-size:13px;margin:4px 6px">Each ${esc(s.weekday)} adds its share. The balance carries over, even below zero, so you can go out mid-week or take an advance.</p>
    <div class="sec"><h2>Recent outings</h2></div>
    <div class="list">${s.recent.map(e => `<div class="item ${owner ? 'tap' : ''}" ${owner ? `data-a="edit" data-id="${e.id}"` : ''}><div class="ic bg-out">🌙</div><div class="tx"><div class="t1">${esc(nt(e.note) || 'Outing')}</div><div class="t2">${niceDate(e.date)}</div></div><div class="am">${N(e.amount)}</div></div>`).join('') || '<div class="empty">No outings recorded yet.</div>'}</div>`;
 }
 function pgOut() {
   const s = E.sharedHangouts(); s.recent = E.K('hangout').sort((a, b) => a.date < b.date ? 1 : -1).slice(0, 30);
+  const hk = ui.outKey || E.currentKey; if (hk !== E.currentKey) { s.rows = E.hangRows(hk); s.period = E.period(hk).label; }
+  const outPer = `<div class="persw"><button data-a="oper" data-d="-1">‹</button><div class="pc"><b>${monthLabel(hk)} salary</b><span>${niceDate(E.period(hk).start)} → ${niceDate(E.period(hk).end)}</span></div><button data-a="oper" data-d="1">›</button></div>`;
   const sp = E.periodSplit(nextKeyAfterSalary() === E.currentKey ? E.currentKey : E.periodKeyFor(s.nextDay || E.today));
-  return { title: 'Outings', eyebrow: 'Our time out together', html: `${outBody(s, true)}
+  return { title: 'Outings', eyebrow: 'Our time out together', html: `${outBody(s, true).replace('<!--PER-->', outPer)}
    <div class="card" style="font-size:14.5px;color:var(--ink2)"><b style="color:var(--ink)">How it's worked out</b><br>Your daily budget is ${fmt(sp.alloc)}. Every normal day gets ${fmt(sp.rate)} (${sp.normalDays} days = ${fmt(sp.dailyTotal)}). What's left, <b>${fmt(sp.hangTotal)}</b>, is shared across the ${sp.hangDays} ${WEEKDAYS[E.hangWd(E.today)]}s = <b>${fmt(sp.share)}</b> each.</div>
    <p class="mute center" style="font-size:13px">${(st.access?.viewers || []).length ? `Bayan can see this page (${st.access.viewers.map(esc).join(', ')})` : 'Share this page with Bayan from More → Settings'}</p>` };
 }
@@ -617,10 +625,10 @@ document.addEventListener('click', async e => {
     case 'del': return fx?.onDelete?.();
     case 'add': return addSheet();
     case 'bper': ui.budgetKey = addMonths(ui.budgetKey || E.currentKey, +d.d); return render();
+    case 'oper': ui.outKey = addMonths(ui.outKey || E.currentKey, +d.d); return render();
     case 'dper': ui.dailyKey = addMonths(ui.dailyKey || E.currentKey, +d.d); return render();
     case 'bview': ui.budgetView = d.v; return render();
     case 'cview': ui.cardView = d.v; return render();
-    case 'dtable': ui.dailyTable = !ui.dailyTable; return render();
     case 'chk': { const k = d.k; return api.setCheck(k, !st.checks[k]); }
     case 'editIncome': return editIncome();
     case 'editLine': return editLine(d.id);
