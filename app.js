@@ -1,39 +1,34 @@
-import { makeEngine, r3, fmt, todayStr, niceDate, niceDateY, monthLabel, addMonths, addDays, WEEKDAYS, toD } from './engine.js';
+import { makeEngine, r3, fmt, todayStr, niceDate, niceDateY, monthLabel, addMonths, addDays, dayDiff, WEEKDAYS } from './engine.js';
 import { FIREBASE_CONFIG } from './config.js';
 
-// ======================= STORE =======================
+// ============ STORE (Firebase, or a local demo with ?demo) ============
 const DEMO = !FIREBASE_CONFIG.apiKey || new URLSearchParams(location.search).has('demo');
 const st = { role: null, user: null, items: [], settings: null, plans: null, checks: {}, access: null, shared: null, ready: false };
-let api = null; // {add, update, remove, setConfig, setAccess, batchAdd, signOut}
-let fb = null;
+let api = null, fb = null;
+const clone = x => JSON.parse(JSON.stringify(x));
 
 async function initDemo() {
   const key = 'mymoney-demo';
-  const load = () => JSON.parse(localStorage.getItem(key) || 'null');
-  let db = load();
-  if (!db) {
-    const { SEED_SETTINGS, SEED_PLANS } = await import('./seedconfig.js');
-    db = { items: [], settings: null, plans: null, checks: {}, access: { owner: 'demo', viewers: [] } };
-  }
+  let db = JSON.parse(localStorage.getItem(key) || 'null') || { items: [], settings: null, plans: null, checks: {}, access: { owner: 'demo', viewers: [] } };
   const save = () => { localStorage.setItem(key, JSON.stringify(db)); Object.assign(st, { items: db.items, settings: db.settings, plans: db.plans, checks: db.checks, access: db.access }); render(); };
   const id = () => Math.random().toString(36).slice(2, 12);
   api = {
-    add: async x => { db.items.push({ id: id(), ...x }); save(); },
-    batchAdd: async xs => { xs.forEach(x => db.items.push({ id: id(), ...x })); save(); },
+    add: async x => { db.items.push({ id: id(), ...clone(x) }); save(); },
+    batchAdd: async xs => { xs.forEach(x => db.items.push({ id: id(), ...clone(x) })); save(); },
     update: async (i, p) => { const it = db.items.find(x => x.id === i); Object.assign(it, p); for (const k in p) if (p[k] === undefined) delete it[k]; save(); },
     remove: async i => { db.items = db.items.filter(x => x.id !== i); save(); },
-    setConfig: async (n, v) => { db[n] = v; save(); },
+    setConfig: async (n, v) => { db[n] = clone(v); save(); },
     setCheck: async (k, v) => { db.checks[k] = v; save(); },
     setAccess: async v => { db.access = v; save(); },
     writeShared: async () => {},
     wipe: async () => { db.items = []; save(); },
     signOut: async () => { localStorage.removeItem(key); location.reload(); }
   };
-  st.role = 'owner'; st.user = { email: 'demo mode' }; st.ready = true; save();
+  st.role = 'owner'; st.user = { email: 'demo', displayName: 'Ahmed Radhi' }; st.ready = true; save();
 }
 
 async function initFirebase() {
-  const V = '10.12.2', B = `https://www.gstatic.com/firebasejs/${V}/`;
+  const B = 'https://www.gstatic.com/firebasejs/10.12.2/';
   const [{ initializeApp }, A, F] = await Promise.all([import(B + 'firebase-app.js'), import(B + 'firebase-auth.js'), import(B + 'firebase-firestore.js')]);
   const app = initializeApp(FIREBASE_CONFIG);
   const auth = A.getAuth(app);
@@ -41,15 +36,16 @@ async function initFirebase() {
   fb = { A, F, auth, db };
   const c = n => F.doc(db, 'config', n);
   api = {
-    add: x => F.addDoc(F.collection(db, 'items'), clean(x)),
-    batchAdd: async xs => { for (let i = 0; i < xs.length; i += 400) { const b = F.writeBatch(db); xs.slice(i, i + 400).forEach(x => b.set(F.doc(F.collection(db, 'items')), clean(x))); await b.commit(); } },
+    add: x => F.addDoc(F.collection(db, 'items'), clone(x)),
+    batchAdd: async xs => { for (let i = 0; i < xs.length; i += 400) { const b = F.writeBatch(db); xs.slice(i, i + 400).forEach(x => b.set(F.doc(F.collection(db, 'items')), clone(x))); await b.commit(); } },
+    batchUpdate: async ups => { for (let i = 0; i < ups.length; i += 400) { const b = F.writeBatch(db); ups.slice(i, i + 400).forEach(([id, p]) => b.update(F.doc(db, 'items', id), p)); await b.commit(); } },
     update: (i, p) => F.updateDoc(F.doc(db, 'items', i), Object.fromEntries(Object.entries(p).map(([k, v]) => [k, v === undefined ? F.deleteField() : v]))),
     remove: i => F.deleteDoc(F.doc(db, 'items', i)),
-    setConfig: (n, v) => F.setDoc(c(n), clean(v)),
+    setConfig: (n, v) => F.setDoc(c(n), clone(v)),
     setCheck: (k, v) => F.setDoc(c('checks'), { [k]: v }, { merge: true }),
-    setAccess: v => F.setDoc(c('access'), clean(v)),
-    writeShared: v => F.setDoc(F.doc(db, 'shared', 'hangouts'), clean(v)),
-    wipe: async () => { const snap = await F.getDocs(F.collection(db, 'items')); const ids = snap.docs.map(d => d.id); for (let i = 0; i < ids.length; i += 400) { const b = F.writeBatch(db); ids.slice(i, i + 400).forEach(x => b.delete(F.doc(db, 'items', x))); await b.commit(); } },
+    setAccess: v => F.setDoc(c('access'), clone(v)),
+    writeShared: v => F.setDoc(F.doc(db, 'shared', 'hangouts'), clone(v)),
+    wipe: async () => { const s = await F.getDocs(F.collection(db, 'items')); const ids = s.docs.map(d => d.id); for (let i = 0; i < ids.length; i += 400) { const b = F.writeBatch(db); ids.slice(i, i + 400).forEach(x => b.delete(F.doc(db, 'items', x))); await b.commit(); } },
     signOut: () => A.signOut(auth)
   };
   A.getRedirectResult(auth).catch(e => toast(e.message));
@@ -61,494 +57,534 @@ async function initFirebase() {
       const a = await F.getDoc(c('access'));
       if (!a.exists()) { st.role = 'unclaimed'; st.ready = true; return render(); }
       st.access = a.data(); st.role = 'owner'; subscribeOwner();
-    } catch (e) {
+    } catch {
       try { await F.getDoc(F.doc(db, 'shared', 'hangouts')); st.role = 'viewer'; subscribeViewer(); }
       catch { st.role = 'none'; st.ready = true; render(); }
     }
   });
 }
-const clean = x => JSON.parse(JSON.stringify(x));
 let unsubs = [];
 const unsubAll = () => { unsubs.forEach(u => u()); unsubs = []; };
 function subscribeOwner() {
-  const { F, db } = fb; let got = new Set();
-  const done = n => { got.add(n); if (got.size >= 4) { st.ready = true; } render(); };
-  unsubs.push(F.onSnapshot(F.collection(db, 'items'), s => { st.items = s.docs.map(d => ({ id: d.id, ...d.data() })); done('items'); }, err));
-  for (const n of ['settings', 'plans', 'checks', 'access']) unsubs.push(F.onSnapshot(F.doc(db, 'config', n), s => { st[n] = s.exists() ? s.data() : (n === 'checks' ? {} : null); done(n); }, err));
+  const { F, db } = fb; const got = new Set();
+  const done = n => { got.add(n); if (got.size >= 5) st.ready = true; render(); };
+  unsubs.push(F.onSnapshot(F.collection(db, 'items'), s => { st.items = s.docs.map(d => ({ id: d.id, ...d.data() })); done('items'); }, syncErr));
+  for (const n of ['settings', 'plans', 'checks', 'access']) unsubs.push(F.onSnapshot(F.doc(db, 'config', n), s => { st[n] = s.exists() ? s.data() : (n === 'checks' ? {} : null); done(n); }, syncErr));
 }
 function subscribeViewer() {
   const { F, db } = fb;
-  unsubs.push(F.onSnapshot(F.doc(db, 'shared', 'hangouts'), s => { st.shared = s.exists() ? s.data() : null; st.ready = true; render(); }, err));
+  unsubs.push(F.onSnapshot(F.doc(db, 'shared', 'hangouts'), s => { st.shared = s.exists() ? s.data() : null; st.ready = true; render(); }, syncErr));
 }
-const err = e => toast('Sync error: ' + e.message);
+const syncErr = e => toast('Sync problem: ' + e.message);
 async function signIn() {
   const { A, auth } = fb; const p = new A.GoogleAuthProvider(); p.setCustomParameters({ prompt: 'select_account' });
-  try { await A.signInWithPopup(auth, p); } catch (e) { if (/popup/.test(e.code)) await A.signInWithRedirect(auth, p); else toast(e.message); }
+  try { await A.signInWithPopup(auth, p); } catch (e) { if (/popup/.test(e.code || '')) await A.signInWithRedirect(auth, p); else toast(e.message); }
 }
 
-// ======================= UI HELPERS =======================
+// One-time fix: hangouts are tracked on their own from the Dec 2026 salary. Before that, all spending sat in daily (as in the Excel).
+let migrating = false;
+async function migrate() {
+  if (migrating || !st.settings || st.settings.schema >= 2) return; migrating = true;
+  const split = '2026-12-24';
+  const ups = st.items.filter(i => i.kind === 'hangout' && i.date < split).map(i => [i.id, { kind: 'daily' }]);
+  if (ups.length) { if (api.batchUpdate) await api.batchUpdate(ups); else for (const [id, p] of ups) await api.update(id, p); }
+  await api.setConfig('settings', { ...st.settings, schema: 2, hangSplitFrom: split });
+  migrating = false;
+}
+
+// ============ HELPERS ============
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const m = (n, cls = '') => `<span class="num ${cls}">${fmt(n)}</span>`;
-const sg = n => r3(n) < 0 ? 'neg' : '';
-const ui = { page: localStorage.getItem('mm-page') || 'budget', sel: {}, cardMonth: null, projMonth: null };
+const nt = x => (x || '').replace(/^Imported from .*$/, '');
+const N = (n, cls = '') => `<span class="n ${cls}">${fmt(n)}</span>`;
+const neg = n => r3(n) < 0 ? 'neg' : '';
+function toast(t) { const el = $('#toast'); el.textContent = t; el.classList.add('on'); clearTimeout(toast.t); toast.t = setTimeout(() => el.classList.remove('on'), 2200); }
+const ui = { page: localStorage.getItem('mm-page') || 'home', budgetKey: null, budgetView: 'plan', cardView: 'owe', cardMonth: null, projMonth: null, dailyTable: false, dailyKey: null };
 let E = null;
-function toast(t) { const el = $('#toast'); el.textContent = t; el.classList.add('on'); clearTimeout(toast.t); toast.t = setTimeout(() => el.classList.remove('on'), 2400); }
-const PAGES = [['budget', '🧮', 'Budget'], ['daily', '📅', 'Daily'], ['hang', '🌙', 'Hangouts'], ['card', '💳', 'Card'], ['debts', '📉', 'Liabilities'], ['save', '🏦', 'Savings']];
+const TABS = [['home', '🏠', 'Home'], ['budget', '🧮', 'Budget'], ['daily', '☕️', 'Daily'], ['out', '🌙', 'Outings'], ['more', '☰', 'More']];
+const GROUPS = [['Living costs', '🏠', '#2f6fde'], ['Spending', '🛍️', '#8a4fd8'], ['Savings & debts', '🏦', '#1d9a68']];
+const LINE_IC = { fixed: '🚗', groc: '🛒', fuel: '⛽️', wash: '🧽', mobile: '📱', barber: '💈', gym: '🏋️', daily: '☕️', bdaily: '👛', forme: '🙋‍♂️', forbayan: '💐', friends: '🧑‍🤝‍🧑', travel: '✈️', bayanloan: '🤝', card: '💳', emerg: '🛟', annual: '📆' };
+const CAT_IC = { Needs: '🛒', Hangouts: '🌙', Emergencies: '🛟', Shopping: '🛍️', Barber: '💈', Fuel: '⛽️', Bills: '🧾', Gym: '🏋️', Others: '📦' };
+const lineIcon = l => l.type === 'goal' ? '🐷' : LINE_IC[l.id] || '•';
+const go = p => { ui.page = p; localStorage.setItem('mm-page', p); scrollTo(0, 0); render(); };
+const firstName = () => (st.user?.displayName || '').split(' ')[0];
+const nextKeyAfterSalary = () => E.today >= E.period(E.currentKey).start ? addMonths(E.currentKey, 1) : E.currentKey;
+const daysWord = n => n === 0 ? 'today' : n === 1 ? 'tomorrow' : `in ${n} days`;
 
-function periodPicker(page) {
-  const cur = ui.sel[page] || E.currentKey; const opts = [];
-  for (let k = E.firstKey; k <= addMonths(E.currentKey, 12); k = addMonths(k, 1)) opts.push(k);
-  return `<div class="persel"><button class="iconbtn" data-act="per" data-page="${page}" data-d="-1">‹</button>
-   <select data-act="perSel" data-page="${page}">${opts.map(k => `<option value="${k}" ${k === cur ? 'selected' : ''}>${E.period(k).label}${k === E.currentKey ? ' (now)' : ''}</option>`).join('')}</select>
-   <button class="iconbtn" data-act="per" data-page="${page}" data-d="1">›</button></div>`;
-}
-const selKey = page => ui.sel[page] || E.currentKey;
-
-// ======================= FORMS =======================
-let formCtx = null;
-function openForm({ title, fields, onSave, onDelete, saveLabel = 'Save', extra = '' }) {
-  formCtx = { fields, onSave, onDelete };
-  $('#dlgBody').onclick = null; $('#dlgBody').oninput = null;
-  $('#dlgBody').innerHTML = `<h3>${esc(title)}</h3><form id="frm">${fields.map(fieldHtml).join('')}${extra}
-    <div class="btns"><button type="button" class="btn sec" data-act="close">Cancel</button><button class="btn" type="submit">${saveLabel}</button></div>
-    ${onDelete ? `<div class="btns"><button type="button" class="btn danger" data-act="del">Delete</button></div>` : ''}</form>`;
-  $('#dlg').showModal();
-  $('#frm').onsubmit = async e => { e.preventDefault(); const v = readForm(); try { const r = await formCtx.onSave(v); if (r === false) return; $('#dlg').close(); } catch (x) { toast(x.message); } };
-  $('#frm').oninput = () => fields.forEach(f => f.live && f.live(readForm()));
-  fields.forEach(f => f.live && f.live(readForm()));
+// ============ SHEETS (bottom sheet forms) ============
+let fx = null;
+function sheet(html) { $('#sheet').innerHTML = `<div class="grab"></div>${html}`; $('#sheet').onclick = null; $('#sheet').oninput = null; if (!$('#dlg').open) $('#dlg').showModal(); }
+const closeSheet = () => $('#dlg').open && $('#dlg').close();
+function form({ title, lead = '', fields, onSave, onDelete, saveLabel = 'Save', color = '' }) {
+  fx = { fields, onSave, onDelete };
+  sheet(`<h3>${esc(title)}</h3>${lead ? `<p class="lead">${lead}</p>` : ''}<form id="frm" autocomplete="off">${fields.map(fieldHtml).join('')}
+    <div class="row2"><button type="button" class="btn soft" data-a="close">Cancel</button><button class="btn ${color}" type="submit">${saveLabel}</button></div>
+    ${onDelete ? `<button type="button" class="btn danger" data-a="del">Delete</button>` : ''}</form>`);
+  $('#frm').onsubmit = async e => { e.preventDefault(); const v = readForm(); try { const r = await fx.onSave(v); if (r !== false) closeSheet(); } catch (x) { toast(x.message); } };
+  const live = () => { const v = readForm(); fields.forEach(f => f.live && f.live(v)); };
+  $('#frm').addEventListener('input', live); $('#frm').addEventListener('change', live); live();
+  const first = fields.find(f => f.type === 'money' && f.big); if (first && first.value == null) setTimeout(() => document.getElementById('f_' + first.name)?.focus(), 250);
 }
 function fieldHtml(f) {
   if (f.type === 'html') return f.html;
   const id = 'f_' + f.name, v = f.value ?? '';
+  if (f.type === 'check') return `<label class="fld check" id="w_${f.name}"><input type="checkbox" id="${id}" ${v ? 'checked' : ''}><span>${esc(f.text)}</span></label>`;
+  if (f.type === 'seg') return `<div class="fld segf" id="w_${f.name}">${f.label ? `<label class="l" style="margin:0 4px 6px">${esc(f.label)}</label>` : ''}<div class="seg" style="margin:0">${f.options.map(([val, lab]) => `<label><input type="radio" name="${f.name}" value="${esc(val)}" ${String(val) === String(v) ? 'checked' : ''}><span>${esc(lab)}</span></label>`).join('')}</div><div class="h" id="h_${f.name}">${f.hint || ''}</div></div>`;
   let inp;
-  if (f.type === 'select') inp = `<select id="${id}" name="${f.name}">${f.options.map(o => { const [val, lab] = Array.isArray(o) ? o : [o, o]; return `<option value="${esc(val)}" ${String(val) === String(v) ? 'selected' : ''}>${esc(lab)}</option>`; }).join('')}</select>`;
-  else if (f.type === 'check') inp = `<label style="display:flex;gap:10px;align-items:center;color:var(--ink);font-weight:500"><input type="checkbox" id="${id}" name="${f.name}" ${v ? 'checked' : ''}>${esc(f.text || '')}</label>`;
-  else if (f.type === 'money') inp = `<input id="${id}" name="${f.name}" type="number" inputmode="decimal" step="0.001" value="${v === '' || v == null ? '' : r3(v)}" ${f.req === false ? '' : 'required'}>`;
-  else inp = `<input id="${id}" name="${f.name}" type="${f.type || 'text'}" value="${esc(v)}" ${f.req ? 'required' : ''} ${f.ph ? `placeholder="${esc(f.ph)}"` : ''}>`;
-  return `<div class="fld" ${f.hideIf ? `data-hid="${f.name}"` : ''}>${f.type === 'check' ? '' : `<label for="${id}">${esc(f.label)}</label>`}${inp}<div class="hint" id="h_${f.name}">${f.hint || ''}</div></div>`;
+  if (f.type === 'select') inp = `<select id="${id}">${f.options.map(o => { const [val, lab] = Array.isArray(o) ? o : [o, o]; return `<option value="${esc(val)}" ${String(val) === String(v) ? 'selected' : ''}>${esc(lab)}</option>`; }).join('')}</select>`;
+  else if (f.type === 'money') inp = `<input id="${id}" type="text" inputmode="decimal" placeholder="0.000" value="${v === '' || v == null ? '' : r3(v)}">`;
+  else inp = `<input id="${id}" type="${f.type || 'text'}" value="${esc(v)}" ${f.ph ? `placeholder="${esc(f.ph)}"` : ''} ${f.type === 'email' ? 'autocapitalize="off"' : ''}>`;
+  return `<div class="fld ${f.big ? 'big' : ''}" id="w_${f.name}"><label class="l" for="${id}">${esc(f.label)}</label>${inp}<div class="h" id="h_${f.name}">${f.hint || ''}</div></div>`;
 }
 function readForm() {
   const o = {};
-  for (const f of formCtx.fields) {
-    if (f.type === 'html') continue; const el = document.getElementById('f_' + f.name); if (!el) continue;
-    o[f.name] = f.type === 'check' ? el.checked : f.type === 'money' ? (el.value === '' ? null : +el.value) : el.value;
+  for (const f of fx.fields) {
+    if (f.type === 'html') continue;
+    if (f.type === 'seg') { o[f.name] = document.querySelector(`input[name="${f.name}"]:checked`)?.value; continue; }
+    const el = document.getElementById('f_' + f.name); if (!el) continue;
+    o[f.name] = f.type === 'check' ? el.checked : f.type === 'money' ? (el.value.trim() === '' ? null : +el.value.replace(',', '.')) : el.value;
   }
   return o;
 }
 const hint = (n, h) => { const el = document.getElementById('h_' + n); if (el) el.innerHTML = h; };
-const showFld = (n, on) => { const el = document.getElementById('f_' + n)?.closest('.fld'); if (el) el.style.display = on ? '' : 'none'; };
-const confirmDel = async (what, fn) => { if (confirm(`Delete ${what}? This cannot be undone.`)) { await fn(); $('#dlg').open && $('#dlg').close(); toast('Deleted'); } };
+const show = (n, on) => { const el = document.getElementById('w_' + n); if (el) el.style.display = on ? '' : 'none'; };
+const askDel = async (what, fn) => { if (confirm(`Delete ${what}? This can't be undone.`)) { await fn(); closeSheet(); toast('Deleted'); } };
+const need = (ok, msg) => { if (!ok) { toast(msg); return true; } return false; };
 
-// ======================= RENDER =======================
+// ============ RENDER ============
 function render() {
   const app = $('#app');
-  if (!st.ready && st.user) { app.innerHTML = `<div class="login"><div class="sub">Loading your data…</div></div>`; return; }
-  if (!DEMO && !st.user) { app.innerHTML = `<div class="login"><div style="font-size:44px">💰</div><h1 style="margin:0">My Money</h1><div class="sub">Budgets, daily spending, hangouts, card and savings in one place.</div><button class="btn" data-act="signin">Sign in with Google</button></div>`; return; }
-  if (st.role === 'unclaimed') { app.innerHTML = `<div class="login"><h2>First-time setup</h2><div class="sub">This app has no owner yet. Signed in as <b>${esc(st.user.email)}</b>.<br>Make this account the owner? Only the owner can see and edit everything.</div><button class="btn" data-act="claim">Make me the owner</button><button class="btn sec" data-act="signout">Sign out</button></div>`; return; }
-  if (st.role === 'none') { app.innerHTML = `<div class="login"><h2>No access</h2><div class="sub"><b>${esc(st.user.email)}</b> doesn't have access to this app.</div><button class="btn sec" data-act="signout">Sign out</button></div>`; return; }
+  if (st.user && !st.ready) { app.innerHTML = `<div class="splash"><div class="logo">BD</div><p>Loading your money…</p></div>`; return; }
+  if (!DEMO && !st.user) { app.innerHTML = `<div class="splash"><div class="logo">BD</div><h1 style="margin:0">My Money</h1><p>Your budgets, daily spending, outings, card and savings — in one place.</p><button class="btn" style="max-width:320px" data-a="signin">Continue with Google</button></div>`; return; }
+  if (st.role === 'unclaimed') { app.innerHTML = `<div class="splash"><div class="logo">BD</div><h2 style="margin:0">Welcome!</h2><p>You're signed in as <b>${esc(st.user.email)}</b>. Make this your app? Only you will be able to see and change everything.</p><button class="btn" style="max-width:320px" data-a="claim">Yes, make it mine</button><button class="btn soft" style="max-width:320px" data-a="signout">Use another account</button></div>`; return; }
+  if (st.role === 'none') { app.innerHTML = `<div class="splash"><div class="logo">BD</div><h2 style="margin:0">No access</h2><p><b>${esc(st.user.email)}</b> hasn't been given access.</p><button class="btn soft" style="max-width:320px" data-a="signout">Sign out</button></div>`; return; }
   if (st.role === 'viewer') return renderViewer();
-  if (!st.settings || !st.plans) { app.innerHTML = `<div class="login"><h2>Almost there</h2><div class="sub">Load your starting setup and the history from your two Excel trackers?</div><button class="btn" data-act="seed">Load setup and history</button><button class="btn sec" data-act="seedEmpty">Start with setup only (no history)</button></div>`; return; }
+  if (!st.settings || !st.plans) { app.innerHTML = `<div class="splash"><div class="logo">BD</div><h2 style="margin:0">Let's set you up</h2><p>Bring in your budget plan and everything from your two Excel trackers.</p><button class="btn" style="max-width:320px" data-a="seed">Load my setup and history</button><button class="btn soft" style="max-width:320px" data-a="seedEmpty">Setup only, no history</button></div>`; return; }
+  if (!(st.settings.schema >= 2)) { migrate(); }
   E = makeEngine({ settings: st.settings, plans: st.plans, items: st.items });
-  const P = { budget: pgBudget, daily: pgDaily, hang: pgHang, card: pgCard, debts: pgDebts, save: pgSave, settings: pgSettings };
-  const title = ui.page === 'settings' ? 'Settings' : PAGES.find(p => p[0] === ui.page)?.[2];
-  app.innerHTML = `<header><h1>${title}</h1>${DEMO ? '<span class="pill warn">Demo</span>' : ''}<button class="iconbtn" data-act="go" data-p="settings" aria-label="Settings">⚙︎</button></header>
-   <main>${(P[ui.page] || pgBudget)()}</main>
-   <nav>${PAGES.map(([k, i, l]) => `<button class="${ui.page === k ? 'on' : ''}" data-act="go" data-p="${k}"><span>${i}</span>${l}</button>`).join('')}</nav>`;
+  const pages = { home: pgHome, budget: pgBudget, daily: pgDaily, out: pgOut, more: pgMore, card: pgCard, debts: pgDebts, save: pgSave, settings: pgSettings };
+  const pg = (pages[ui.page] || pgHome)();
+  const tab = ['card', 'debts', 'save', 'settings'].includes(ui.page) ? 'more' : ui.page;
+  app.innerHTML = `<div class="top"><div class="ttl">${pg.eyebrow ? `<div class="eyebrow">${pg.eyebrow}</div>` : ''}<h1>${pg.title}</h1></div>${pg.back ? `<button class="round" data-a="go" data-p="more" aria-label="Back">‹</button>` : ''}${DEMO ? '<span class="pill warn">Demo</span>' : ''}</div>
+   <main>${pg.html}</main>
+   <button class="fab" data-a="add" aria-label="Add">+</button>
+   <nav>${TABS.map(([k, e, l]) => `<button class="${tab === k ? 'on' : ''}" data-a="go" data-p="${k}"><span class="e">${e}</span>${l}</button>`).join('')}</nav>`;
   queueShared();
 }
 
-// ---------- Budget / allocation ----------
-function pgBudget() {
-  const k = selKey('budget'), p = E.period(k), L = E.linesFor(k), sp = E.periodSplit(k);
-  if (!L.plan) return `<div class="card">No budget plan yet.</div>`;
-  const groups = ['Living costs', 'Spending', 'Savings & debts'];
-  const ck = (id, w) => !!st.checks[`${k}|${id}|${w}`];
-  const lineRow = (l, w) => {
-    const amt = w === 'sal' ? l.fromSal : l.fromSub;
-    let s = l.group;
-    if (l.type === 'daily') s = `Daily ${fmt(sp.rate)} × ${sp.normalDays} days = ${fmt(sp.dailyTotal)} · Hangouts ${sp.hangDays} × ${fmt(sp.share)}`;
-    if (l.type === 'loan') s = 'Marked paid automatically on salary day';
-    if (l.type === 'goal') s = 'Savings · worked out from the goal';
-    return `<div class="row"><input type="checkbox" data-act="chk" data-k="${k}|${l.id}|${w}" ${ck(l.id, w) ? 'checked' : ''}><div class="t"><b>${esc(l.name)}</b><div class="sub">${esc(s)}</div></div><div class="amt">${m(amt)}</div></div>`;
-  };
-  const sal = L.lines.filter(l => l.fromSal > 0.0004), sub = L.lines.filter(l => l.fromSub > 0.0004);
-  const doneSal = sal.filter(l => ck(l.id, 'sal')).length, doneSub = sub.filter(l => ck(l.id, 'sub')).length;
-  const un = r3(L.unassigned);
-  return `${periodPicker('budget')}
-  <div class="card hero"><div class="lbl">Income this period</div><div class="big num">${fmt(L.income)}</div>
-   <div class="sub">Salary ${fmt(L.plan.salary)} on ${niceDate(p.start)} · Subsidy ${fmt(L.plan.subsidy)} on ${niceDate(p.subsidy)}</div>
-   <div class="bar"><i style="width:${Math.min(100, L.total / L.income * 100)}%"></i></div>
-   <div class="sub">${fmt(L.total)} planned · ${un === 0 ? 'everything is assigned ✓' : un > 0 ? `${fmt(un)} not assigned yet` : `over-planned by ${fmt(-un)}`}</div></div>
-  ${un < 0 ? `<div class="banner bad">Your plan uses ${fmt(-un)} more than your income this period. Lower a budget or a savings goal.</div>` : ''}
-  <div class="card"><div class="lbl">Where the money goes</div>${groups.map(g => { const t = L.lines.filter(l => l.group === g).reduce((a, l) => a + l.amount, 0); return `<div class="k"><span>${g}</span><span class="num">${fmt(t)} <span class="mute">· ${Math.round(t / L.income * 100)}%</span></span></div>`; }).join('')}
-   <div class="k"><span>Not assigned</span><span class="num ${sg(un)}">${fmt(un)}</span></div></div>
-  <h2>💼 On salary day · ${niceDate(p.start)}<span class="sp"></span><span class="pill ${doneSal === sal.length ? '' : 'gray'}">${doneSal}/${sal.length} done</span></h2>
-  <div class="card">${sal.map(l => lineRow(l, 'sal')).join('')}<div class="row"><div class="t"><b>Total from salary</b></div><div class="amt">${m(L.lines.reduce((a, l) => a + l.fromSal, 0))}</div></div></div>
-  <h2>🏛 On subsidy day · ${niceDate(p.subsidy)}<span class="sp"></span><span class="pill ${doneSub === sub.length ? '' : 'gray'}">${doneSub}/${sub.length} done</span></h2>
-  <div class="card">${sub.length ? sub.map(l => lineRow(l, 'sub')).join('') : '<div class="sub">Nothing is paid from the subsidy.</div>'}
-   ${L.subUnassigned > 0.0004 ? `<div class="row"><div class="t"><b>Subsidy not assigned</b></div><div class="amt">${m(L.subUnassigned)}</div></div>` : ''}
-   <div class="hint">Savings goals are paid from the subsidy first, then from the salary.</div></div>
-  <div class="btns"><button class="btn" data-act="editPlan">Edit budget amounts</button></div>
-  <div class="sub center">Plan in use: from ${E.period(L.plan.from).label}${E.versions().length > 1 ? ` · ${E.versions().length} versions saved` : ''}</div>`;
+// ---------- HOME ----------
+function pgHome() {
+  const k = E.currentKey, p = E.period(k), nk = addMonths(k, 1), np = E.period(nk);
+  const dLeft = E.dailyLeft(), days = E.dailyDaysLeft(), oLeft = E.hangLeft(), c = E.cardSummary();
+  const totalSaved = E.goals().reduce((a, g) => a + E.goalSim(g, E.today).balance, 0);
+  const debts = E.liabs().map(l => E.liabStatus(l.id)).filter(l => l.remaining > 0.0004);
+  const owed = E.owedTotal(), toPay = dayDiff(E.today, np.start), elapsed = dayDiff(p.start, E.today) + 1;
+  const L = E.linesFor(k), chkKeys = L.lines.filter(l => l.fromSal > 0.0004).map(l => `${k}|${l.id}|sal`).concat(L.lines.filter(l => l.fromSub > 0.0004).map(l => `${k}|${l.id}|sub`));
+  const done = chkKeys.filter(x => st.checks[x]).length;
+  const payday = E.today === p.start || E.today === p.subsidy || (done < chkKeys.length && dayDiff(p.start, E.today) <= 3);
+  const nh = E.nextHangDay();
+  const recent = [...E.K('daily').map(e => ({ ...e, ic: '☕️', t: nt(e.note) || 'Daily spending' })), ...E.K('hangout').map(e => ({ ...e, ic: '🌙', t: nt(e.note) || 'Outing' })), ...E.K('cardExp').map(e => ({ ...e, ic: '💳', t: e.desc || e.cat }))]
+    .sort((a, b) => a.date < b.date ? 1 : a.date > b.date ? -1 : 0).slice(0, 5);
+  const hr = new Date().getHours();
+  return { eyebrow: niceDateY(E.today), title: `<span style="font-size:28px">Good ${hr < 12 ? 'morning' : hr < 17 ? 'afternoon' : 'evening'}${firstName() ? ', ' + esc(firstName()) : ''}</span>`, html: `
+  <div class="card tap" data-a="go" data-p="budget" style="padding:16px 18px">
+   <div style="display:flex;justify-content:space-between;align-items:baseline"><b style="font-size:17px">💼 Next salary ${daysWord(toPay)}</b><span class="mute" style="font-size:14px">${niceDate(np.start)}</span></div>
+   <div class="bar"><i style="width:${Math.min(100, elapsed / p.days * 100)}%;background:var(--plan)"></i></div>
+   <div class="mute" style="font-size:13.5px">Day ${elapsed} of ${p.days} of your ${monthLabel(k)} salary</div></div>
+  ${payday ? `<div class="note good tap" data-a="go" data-p="budget" data-v="check"><b>Payday checklist:</b> ${done} of ${chkKeys.length} budgets moved. Tap to tick them off →</div>` : ''}
+  <div class="tiles">
+   <div class="tile tap" data-a="go" data-p="daily"><div class="ic bg-daily">☕️</div><div class="tl">Daily money left</div><div class="tv n ${neg(dLeft)}">${fmt(dLeft)}</div><div class="ts">${dLeft >= 0 ? `≈ ${fmt(days ? dLeft / days : dLeft)} a day for ${days} day${days === 1 ? '' : 's'}` : 'Overspent — next salary covers it'}</div></div>
+   <div class="tile tap" data-a="go" data-p="out"><div class="ic bg-out">🌙</div><div class="tl">Outings money</div><div class="tv n ${neg(oLeft)}">${fmt(oLeft)}</div><div class="ts">${nh ? `${niceDate(nh)} adds ${fmt(E.periodSplit(E.periodKeyFor(nh)).share)}` : ''}</div></div>
+   <div class="tile tap" data-a="go" data-p="card"><div class="ic bg-card">💳</div><div class="tl">Owed on card</div><div class="tv n">${fmt(c.total)}</div><div class="ts">${c.due ? `Due ${niceDate(c.due)} · ${c.daysToDue}d` : ''}</div></div>
+   <div class="tile tap" data-a="go" data-p="save"><div class="ic bg-save">🐷</div><div class="tl">Saved</div><div class="tv n">${fmt(totalSaved)}</div><div class="ts">${E.goals().length} savings pots</div></div>
+   ${debts.length ? `<div class="tile wide tap" data-a="go" data-p="debts"><div style="display:flex;gap:12px;align-items:center"><div class="ic bg-debt" style="margin:0">📉</div><div class="tl" style="flex:1">What I still owe</div></div>
+     ${debts.map(d => `<div class="kv" style="margin-top:6px"><span>${esc(shortName(d))}</span><b class="n">${fmt(d.remaining)}</b></div>`).join('')}</div>` : ''}
+   ${owed > 0.0004 ? `<div class="tile wide tap" data-a="go" data-p="daily"><div style="display:flex;gap:12px;align-items:center"><div class="ic bg-daily" style="margin:0">🤝</div><div class="tl" style="flex:1">People owe me</div><b class="n" style="font-size:20px">${fmt(owed)}</b></div></div>` : ''}
+  </div>
+  <div class="sec"><h2>Latest</h2></div>
+  <div class="list">${recent.map(e => `<div class="item tap" data-a="edit" data-id="${e.id}"><div class="ic">${e.ic}</div><div class="tx"><div class="t1">${esc(e.t)}</div><div class="t2">${niceDate(e.date)}</div></div><div class="am">${N(e.amount)}</div></div>`).join('') || '<div class="empty">Nothing yet — tap + to add.</div>'}</div>` };
 }
-function editPlan() {
-  const k = selKey('budget'), base = JSON.parse(JSON.stringify(E.planFor(k)));
-  const draft = { salary: base.salary, subsidy: base.subsidy, dailyRate: base.dailyRate, lines: base.lines };
-  const opts = []; for (let q = E.firstKey; q <= addMonths(E.currentKey, 12); q = addMonths(q, 1)) opts.push([q, E.period(q).label]);
-  const gl = ['Living costs', 'Spending', 'Savings & debts'];
-  const linesHtml = () => draft.lines.map((l, i) => `<div class="linegrid"><div><input data-li="${i}" data-f="name" value="${esc(l.name)}" ${l.type !== 'normal' ? 'readonly' : ''}>
-     <select data-li="${i}" data-f="group" style="margin-top:4px;font-size:13px">${gl.map(g => `<option ${g === l.group ? 'selected' : ''}>${g}</option>`).join('')}</select>
-     ${l.type === 'daily' ? '<div class="hint">Daily + hangouts</div>' : l.type === 'loan' ? '<div class="hint">Monthly installment</div>' : ''}</div>
-     <input data-li="${i}" data-f="amount" type="number" step="0.001" inputmode="decimal" value="${r3(l.amount)}">
-     ${l.type === 'normal' ? `<button type="button" class="x" data-act="rmLine" data-i="${i}">✕</button>` : '<span></span>'}</div>`).join('');
-  const goalsNote = E.goals().length ? `<div class="hint">Savings goal amounts (${E.goals().map(g => esc(g.name)).join(', ')}) are worked out on the Savings page.</div>` : '';
-  openForm({
-    title: 'Edit budget amounts', saveLabel: 'Save plan',
-    fields: [
-      { name: 'from', label: 'Apply from', type: 'select', options: opts, value: k, hint: 'Earlier periods keep their old amounts.' },
-      { name: 'salary', label: 'Net salary', type: 'money', value: draft.salary },
-      { name: 'subsidy', label: 'Government subsidy', type: 'money', value: draft.subsidy },
-      { name: 'dailyRate', label: 'Daily budget (each non-hangout day)', type: 'money', value: draft.dailyRate },
-      { type: 'html', html: `<div class="lbl" style="margin-top:14px">Budgets</div><div id="lines">${linesHtml()}</div><button type="button" class="btn sec sm" data-act="addLine">+ Add budget</button>${goalsNote}<div class="hint" id="planTot"></div>` }
-    ],
+const shortName = l => l.name.replace(/\s*\(.*\)/, '');
+
+// ---------- BUDGET ----------
+function pgBudget() {
+  const k = ui.budgetKey || E.currentKey, p = E.period(k), L = E.linesFor(k);
+  if (!L.plan) return { title: 'Budget', html: '<div class="card">No plan yet.</div>' };
+  const un = r3(L.unassigned), sp = E.periodSplit(k);
+  const gTot = GROUPS.map(([g, ic, col]) => ({ g, ic, col, t: L.lines.filter(l => l.group === g).reduce((a, l) => a + l.amount, 0) }));
+  const persw = `<div class="persw"><button data-a="bper" data-d="-1">‹</button><div class="pc"><b>${monthLabel(k)} salary${k === E.currentKey ? ' · now' : ''}</b><span>${niceDate(p.start)} → ${niceDate(p.end)}</span></div><button data-a="bper" data-d="1">›</button></div>`;
+  const status = un === 0 ? `<span class="pill ok">✓ Every dinar has a job</span>` : un > 0 ? `<span class="pill warn">${fmt(un)} not given a job yet</span>` : `<span class="pill bad">Over by ${fmt(-un)}</span>`;
+  const lineNote = l => l.type === 'daily' ? `${fmt(sp.rate)}/day + outings ${fmt(sp.share)} each ${WEEKDAYS[E.hangWd(p.end)]}` : l.type === 'loan' ? 'Paid automatically' : l.type === 'goal' ? 'Savings pot · set on Savings' : '';
+  let body;
+  if (ui.budgetView === 'check') {
+    const ck = (id, w) => !!st.checks[`${k}|${id}|${w}`];
+    const block = (w, title, date, lines) => { const d = lines.filter(l => ck(l.id, w)).length; return `<div class="sec"><h2>${title}</h2><span class="pill ${d === lines.length ? 'ok' : ''}">${d}/${lines.length}</span></div><div class="mute" style="margin:0 4px 6px;font-size:14px">${niceDateY(date)}${E.today === date ? ' · today' : ''}</div>
+      <div class="list">${lines.map(l => `<div class="item tap" data-a="chk" data-k="${k}|${l.id}|${w}"><button class="chk ${ck(l.id, w) ? 'on' : ''}">${ck(l.id, w) ? '✓' : ''}</button><div class="tx"><div class="t1" style="${ck(l.id, w) ? 'text-decoration:line-through;color:var(--mute)' : ''}">${lineIcon(l)} ${esc(l.name)}</div></div><div class="am">${N(w === 'sal' ? l.fromSal : l.fromSub)}</div></div>`).join('') || '<div class="empty">Nothing</div>'}</div>`; };
+    body = `<p class="mute" style="margin:4px 4px 0;font-size:14.5px">When the money arrives, move each amount where it belongs and tick it.</p>
+      ${block('sal', '💼 From salary', p.start, L.lines.filter(l => l.fromSal > 0.0004))}${block('sub', '🏛 From subsidy', p.subsidy, L.lines.filter(l => l.fromSub > 0.0004))}`;
+  } else {
+    body = gTot.map(G => `<div class="sec"><h2>${G.ic} ${G.g}</h2><b class="n" style="font-size:17px">${fmt(G.t)}</b></div>
+      <div class="list">${L.lines.filter(l => l.group === G.g).map(l => `<div class="item tap" data-a="editLine" data-id="${l.id}"><div class="ic">${lineIcon(l)}</div><div class="tx"><div class="t1">${esc(l.name)}</div>${lineNote(l) ? `<div class="t2">${lineNote(l)}</div>` : ''}</div><div class="am">${N(l.amount)}</div><span class="chev">›</span></div>`).join('')}
+      <div class="item tap" data-a="addLine" data-g="${G.g}"><div class="ic" style="background:none;color:var(--plan);font-size:22px">＋</div><div class="tx"><div class="t1" style="color:var(--plan)">Add a budget</div></div></div></div>`).join('');
+  }
+  return { title: 'Budget', html: `${persw}
+   <div class="card tap" data-a="editIncome">
+    <div style="display:flex;justify-content:space-between;align-items:center"><div class="mute" style="font-weight:600;font-size:14px">Money coming in</div><span class="mute" style="font-size:14px">Edit ›</span></div>
+    <div style="font-size:36px;font-weight:800;letter-spacing:-1px" class="n">${fmt(L.income)}</div>
+    <div class="mute" style="font-size:14px">Salary ${fmt(L.plan.salary)} · ${niceDate(p.start)} &nbsp;|&nbsp; Subsidy ${fmt(L.plan.subsidy)} · ${niceDate(p.subsidy)}</div>
+    <div class="stack">${gTot.map(G => `<i style="width:${Math.max(0, G.t / L.income * 100)}%;background:${G.col}"></i>`).join('')}</div>
+    <div class="legend">${gTot.map(G => `<div class="lg"><span class="dot" style="background:${G.col}"></span><span>${G.g}</span><b class="n">${fmt(G.t)}</b><span class="mute" style="width:42px;text-align:right">${Math.round(G.t / L.income * 100)}%</span></div>`).join('')}</div>
+    <div style="margin-top:10px">${status}</div></div>
+   ${un < 0 ? `<div class="note bad">Your budgets add up to <b>${fmt(L.total)}</b> but only <b>${fmt(L.income)}</b> comes in. Lower a budget or a savings pot by <b>${fmt(-un)}</b>.</div>` : ''}
+   <div class="seg"><button class="${ui.budgetView !== 'check' ? 'on' : ''}" data-a="bview" data-v="plan">My budgets</button><button class="${ui.budgetView === 'check' ? 'on' : ''}" data-a="bview" data-v="check">Payday checklist</button></div>
+   ${body}
+   <p class="mute center" style="font-size:13px;margin-top:18px">Tap any budget to change it.</p>` };
+}
+// apply a change to the plan from period `from` onwards
+async function changePlan(from, mutate) {
+  const vs = clone(st.plans.versions || []);
+  if (!vs.find(v => v.from === from)) vs.push({ ...clone(E.planFor(from)), from });
+  vs.forEach(v => { if (v.from >= from) mutate(v); });
+  await api.setConfig('plans', { versions: vs });
+}
+const fromField = k => ({ name: 'from', type: 'seg', label: 'Starting from', value: k, options: [[k, `${monthLabel(k)} salary`], [addMonths(k, 1), `${monthLabel(addMonths(k, 1))} salary`]], hint: 'Earlier months keep their old amounts.' });
+function editIncome() {
+  const k = ui.budgetKey || E.currentKey, pl = E.planFor(k);
+  form({ title: 'Money coming in', fields: [
+    { name: 'salary', label: 'Net salary', type: 'money', value: pl.salary, big: true },
+    { name: 'subsidy', label: 'Government subsidy', type: 'money', value: pl.subsidy }, fromField(k)],
+    onSave: async v => { if (need(v.salary >= 0 && v.subsidy >= 0, 'Enter both amounts')) return false; await changePlan(v.from, p => { p.salary = v.salary; p.subsidy = v.subsidy; }); toast('Income updated'); } });
+}
+function editLine(id) {
+  const k = ui.budgetKey || E.currentKey, L = E.linesFor(k), l = L.lines.find(x => x.id === id);
+  if (l.type === 'goal') { closeSheet(); go('save'); return; }
+  const raw = E.planFor(k).lines.find(x => x.id === id);
+  const sp = E.periodSplit(k);
+  const fields = [
+    { name: 'amount', label: l.type === 'loan' ? 'Monthly installment' : 'Amount each month', type: 'money', value: raw.amount, big: true },
+    ...(l.type === 'daily' ? [{ name: 'rate', label: 'Daily allowance (every day except outing days)', type: 'money', value: E.planFor(k).dailyRate, live: v => { const sh = sp.hangDays ? (v.amount - v.rate * sp.normalDays) / sp.hangDays : 0; hint('rate', `This salary: ${fmt(v.rate)} × ${sp.normalDays} days = ${fmt(v.rate * sp.normalDays)} for daily, and <b>${fmt(sh)}</b> for each of ${sp.hangDays} outing days.`); } }] : []),
+    ...(l.type === 'normal' ? [{ name: 'name', label: 'Name', value: l.name }, { name: 'group', label: 'Group', type: 'select', options: GROUPS.map(g => g[0]), value: l.group }] : []),
+    fromField(k)];
+  form({ title: `${lineIcon(l)} ${l.name}`, lead: l.type === 'loan' ? 'Marked as paid automatically on each salary day until the loan is cleared.' : '', fields,
     onSave: async v => {
-      document.querySelectorAll('[data-li]').forEach(el => { const l = draft.lines[+el.dataset.li]; l[el.dataset.f] = el.dataset.f === 'amount' ? +el.value : el.value; });
-      if (draft.lines.some(l => !l.name.trim())) { toast('Every budget needs a name'); return false; }
-      const ver = { from: v.from, salary: v.salary, subsidy: v.subsidy, dailyRate: v.dailyRate, lines: draft.lines.map(l => { const x = { ...l }; delete x.subsidyFixed; if (l.subsidyFixed != null && l.type === 'normal') x.subsidyFixed = l.subsidyFixed; return x; }) };
-      const versions = (st.plans.versions || []).filter(x => x.from !== v.from).concat(ver);
-      await api.setConfig('plans', { versions }); toast('Plan saved from ' + E.period(v.from).label);
-    }
-  });
-  const sync = () => document.querySelectorAll('[data-li]').forEach(el => { const l = draft.lines[+el.dataset.li]; if (l) l[el.dataset.f] = el.dataset.f === 'amount' ? +el.value : el.value; });
-  const tot = () => { if (!$('#planTot')) return; sync(); const g = E.goals().reduce((a, x) => a + E.goalContribFor(x, k), 0); const t = draft.lines.reduce((a, l) => a + (+l.amount || 0), 0) + g; const inc = (+$('#f_salary').value || 0) + (+$('#f_subsidy').value || 0); $('#planTot').innerHTML = `Planned ${fmt(t)} of ${fmt(inc)} → <b class="${sg(inc - t)}">${fmt(inc - t)}</b> not assigned`; };
-  $('#dlgBody').onclick = e => {
-    const a = e.target.closest('[data-act]')?.dataset.act;
-    if (a === 'addLine') { sync(); draft.lines.push({ id: 'l' + Date.now().toString(36), name: '', group: 'Living costs', amount: 0, type: 'normal' }); $('#lines').innerHTML = linesHtml(); tot(); }
-    if (a === 'rmLine') { sync(); draft.lines.splice(+e.target.dataset.i, 1); $('#lines').innerHTML = linesHtml(); tot(); }
-  };
-  $('#dlgBody').oninput = tot; tot();
+      if (need(v.amount >= 0, 'Enter an amount')) return false;
+      await changePlan(v.from, p => { const x = p.lines.find(y => y.id === id); if (x) { x.amount = v.amount; if (v.name != null) x.name = v.name.trim() || x.name; if (v.group) x.group = v.group; } if (l.type === 'daily') p.dailyRate = v.rate; });
+      toast('Budget updated');
+    },
+    onDelete: l.type === 'normal' ? () => { const fk = readForm().from; return askDel(`"${l.name}" from ${monthLabel(fk)} salary onwards`, () => changePlan(fk, p => { p.lines = p.lines.filter(y => y.id !== id); })); } : null });
+}
+function addLine(group) {
+  const k = ui.budgetKey || E.currentKey;
+  form({ title: 'New budget', fields: [{ name: 'name', label: 'Name', ph: 'e.g. Internet' }, { name: 'amount', label: 'Amount each month', type: 'money', big: true }, { name: 'group', label: 'Group', type: 'select', options: GROUPS.map(g => g[0]), value: group }, fromField(k)],
+    onSave: async v => { if (need(v.name.trim() && v.amount > 0, 'Enter a name and an amount')) return false; const id = 'l' + Date.now().toString(36); await changePlan(v.from, p => { p.lines.push({ id, name: v.name.trim(), group: v.group, amount: v.amount, type: 'normal' }); }); toast('Budget added'); } });
 }
 
-// ---------- Daily ----------
+// ---------- DAILY ----------
 function pgDaily() {
-  const today = E.today, cur = E.dailyBal(), owed = E.owedTotal(), b = E.budgetOn(today);
-  const spentToday = E.K('daily').filter(e => e.date === today).reduce((a, e) => a + +e.amount, 0);
-  const k = selKey('daily'), rows = E.dailyRows(k), sp = E.periodSplit(k);
+  const left = E.dailyLeft(), days = E.dailyDaysLeft(), owed = E.owedTotal(), np = E.period(addMonths(E.currentKey, 1));
+  const today = E.today, b = E.budgetOn(today).daily, spentToday = E.K('daily').filter(e => e.date === today).reduce((a, e) => a + +e.amount, 0);
   const people = E.owedPeople().filter(p => Math.abs(p.outstanding) > 0.0004);
-  const spentP = rows.reduce((a, r) => a + r.actual, 0);
-  return `<div class="card hero"><div class="lbl">Available now</div><div class="big num">${fmt(cur)}</div>
-   <div class="sub">${cur < 0 ? 'Overspent — future days will cover it' : 'Includes today\'s budget, carried over from earlier days'}</div></div>
-  <div class="grid2"><div class="card"><div class="lbl">Actual available</div><div class="mid num ${sg(cur + owed)}">${fmt(cur + owed)}</div><div class="sub">incl. ${fmt(owed)} owed to you</div></div>
-   <div class="card"><div class="lbl">Today</div><div class="mid num">${fmt(spentToday)}</div><div class="sub">${E.isHang(today) ? 'Hangout day — no daily budget' : `spent of ${fmt(b.daily)} budget`}</div></div></div>
-  <div class="btns"><button class="btn" data-act="addDaily">+ Daily expense</button>${people.length ? '<button class="btn sec" data-act="addRepay">Record repayment</button>' : ''}</div>
-  ${people.length ? `<h2>🤝 Owed to you</h2><div class="card">${people.map(p => `<div class="row tap" data-act="person" data-n="${esc(p.name)}"><div class="t"><b>${esc(p.name)}</b><div class="sub">${p.entries.length} item(s) · repaid ${fmt(p.repaid)}</div></div><div class="amt">${m(p.outstanding, sg(p.outstanding))}</div></div>`).join('')}</div>` : ''}
-  <h2>📅 Day by day</h2>${periodPicker('daily')}
-  <div class="card"><div class="k"><span>Daily budget this period</span><span class="num">${fmt(sp.rate)} × ${sp.normalDays} = ${fmt(sp.dailyTotal)}</span></div><div class="k"><span>Spent so far</span><span class="num">${fmt(spentP)}</span></div>
-  <div class="scroll"><table><tr><th>Date</th><th>Budget</th><th>Spent</th><th>Diff</th><th>Balance</th></tr>
-  ${rows.map(r => `<tr class="${r.date === today ? 'today' : ''} ${r.hang ? 'hang' : ''} tap" data-act="dayEntries" data-d="${r.date}"><td>${niceDate(r.date)}${r.hang ? ' 🌙' : ''}</td><td class="num">${r.budget ? fmt(r.budget) : '–'}</td><td class="num">${r.actual ? fmt(r.actual) : (r.diff == null ? '' : '–')}</td><td class="num ${sg(r.diff)}">${r.diff == null || (r.hang && !r.actual) ? '' : fmt(r.diff)}</td><td class="num ${sg(r.bal)}">${r.bal == null ? '' : fmt(r.bal)}</td></tr>`).join('') || '<tr><td colspan=5 class="mute">Tracking starts ' + niceDateY(E.S.trackStart) + '</td></tr>'}
-  </table></div><div class="hint">🌙 = hangout day (its money goes to Hangouts). Tap a day to see or edit its entries.</div></div>`;
+  const pct = Math.max(0, Math.min(1, left / (E.periodSplit(E.currentKey).dailyTotal || 1)));
+  const byDay = {}; E.K('daily').forEach(e => (byDay[e.date] = byDay[e.date] || []).push(e));
+  const daysList = Object.keys(byDay).sort().reverse().slice(0, 10);
+  let table = '';
+  if (ui.dailyTable) {
+    const k = ui.dailyKey || E.currentKey, rows = E.dailyRows(k);
+    table = `<div class="persw"><button data-a="dper" data-d="-1">‹</button><div class="pc"><b>${monthLabel(k)} salary</b><span>${niceDate(E.period(k).start)} → ${niceDate(E.period(k).end)}</span></div><button data-a="dper" data-d="1">›</button></div>
+     <div class="card" style="padding:8px 10px"><table><tr><th>Day</th><th>Allowed</th><th>Spent</th><th>Balance</th></tr>${rows.map(r => `<tr class="${r.date === today ? 'today' : ''} tap" data-a="day" data-d="${r.date}"><td>${niceDate(r.date)}${r.hang ? ' 🌙' : ''}</td><td class="n">${r.budget ? fmt(r.budget) : '–'}</td><td class="n">${r.actual ? fmt(r.actual) : (r.bal == null ? '' : '–')}</td><td class="n ${neg(r.bal)}">${r.bal == null ? '' : fmt(r.bal)}</td></tr>`).join('')}</table>
+     <p class="mute" style="font-size:13px;margin:8px 4px">Balance = what you'd have if you stopped at that day. 🌙 = outing day (its money is in Outings).</p></div>`;
+  }
+  return { title: 'Daily', eyebrow: 'My daily spending', html: `
+  <div class="hero c-daily"><div class="k">Left until payday</div><div class="v n">${fmt(left)}<small>BD</small></div>
+   <div class="s">${left >= 0 ? `You can spend about <b>${fmt(days ? left / days : left)}</b> a day for the next ${days} day${days === 1 ? '' : 's'}.` : `You're <b>${fmt(-left)}</b> over. Next salary's daily money will cover it.`}</div>
+   <div class="meter"><i style="width:${pct * 100}%"></i></div><div class="s" style="font-size:13.5px">Next salary ${niceDate(np.start)} · unused money carries over</div></div>
+  <div class="tiles">
+   <div class="tile"><div class="tl">Spent today</div><div class="tv n ${spentToday > b + 0.0004 ? 'neg' : ''}">${fmt(spentToday)}</div><div class="ts">${E.isHangSplit(today) ? 'Outing day — no daily allowance' : `of ${fmt(b)} for today`}</div></div>
+   <div class="tile ${owed > 0.0004 ? '' : ''}"><div class="tl">If everyone pays me back</div><div class="tv n ${neg(left + owed)}">${fmt(left + owed)}</div><div class="ts">${owed > 0.0004 ? `${fmt(owed)} is owed to you` : 'Nobody owes you'}</div></div>
+  </div>
+  <button class="btn c-daily" data-a="addDaily">＋ Add daily spending</button>
+  ${people.length ? `<div class="sec"><h2>🤝 Owed to me</h2></div><div class="list">${people.map(p => `<div class="item tap" data-a="person" data-n="${esc(p.name)}"><div class="ic bg-daily">${esc(p.name[0].toUpperCase())}</div><div class="tx"><div class="t1">${esc(p.name)}</div><div class="t2">Tap when they pay you back</div></div><div class="am">${N(p.outstanding)}</div><span class="chev">›</span></div>`).join('')}</div>` : ''}
+  <div class="sec"><h2>Recent</h2><button class="lnk" data-a="dtable">${ui.dailyTable ? 'Hide day by day' : 'Day by day'}</button></div>
+  ${table}
+  ${daysList.map(d => `<div class="mute" style="font-size:13.5px;font-weight:600;margin:14px 6px 4px">${d === today ? 'Today' : niceDate(d)} · ${fmt(byDay[d].reduce((a, e) => a + +e.amount, 0))}</div>
+   <div class="list" style="margin-top:0">${byDay[d].map(e => `<div class="item tap" data-a="edit" data-id="${e.id}"><div class="ic bg-daily">☕️</div><div class="tx"><div class="t1">${esc(nt(e.note) || 'Daily spending')}</div>${e.owedBy ? `<div class="t2">🤝 ${esc(e.owedBy)} owes ${fmt(e.owedAmt)}</div>` : ''}</div><div class="am">${N(e.amount)}</div></div>`).join('')}</div>`).join('') || '<div class="list"><div class="empty">No spending yet.</div></div>'}` };
 }
 function dailyForm(e = {}) {
   const people = [...new Set(E.owedPeople().map(p => p.name))];
-  openForm({
-    title: e.id ? 'Edit daily expense' : 'Daily expense',
-    fields: [
-      { name: 'date', label: 'Date', type: 'date', value: e.date || E.today, req: true },
-      { name: 'amount', label: 'Amount I paid (BD)', type: 'money', value: e.amount },
-      { name: 'note', label: 'What for (optional)', value: e.note || '' },
-      { name: 'owes', type: 'check', text: 'Someone owes me part of this', value: !!e.owedBy, live: v => { showFld('owedBy', v.owes); showFld('owedAmt', v.owes); } },
-      { name: 'owedBy', label: 'Who owes you', value: e.owedBy || '', ph: people.join(', ') },
-      { name: 'owedAmt', label: 'How much they owe (BD)', type: 'money', value: e.owedAmt, req: false }
-    ],
+  form({ title: e.id ? 'Edit daily spending' : 'Daily spending', color: 'c-daily', fields: [
+    { name: 'amount', label: 'How much did you pay?', type: 'money', value: e.amount, big: true },
+    { name: 'note', label: 'What for? (optional)', value: e.note || '', ph: 'Coffee, lunch…' },
+    { name: 'date', label: 'Date', type: 'date', value: e.date || E.today },
+    { name: 'owes', type: 'check', text: 'Someone owes me for part of this', value: !!e.owedBy, live: v => { show('owedBy', v.owes); show('owedAmt', v.owes); } },
+    { name: 'owedBy', label: 'Who?', value: e.owedBy || '', ph: people.join(', ') || 'Name' },
+    { name: 'owedAmt', label: 'How much do they owe you?', type: 'money', value: e.owedAmt }],
     onSave: async v => {
-      if (!(v.amount > 0)) { toast('Enter an amount'); return false; }
-      const x = { kind: 'daily', date: v.date, amount: v.amount, note: v.note.trim() };
-      if (v.owes) { if (!v.owedBy.trim() || !(v.owedAmt > 0)) { toast('Enter who owes you and how much'); return false; } x.owedBy = v.owedBy.trim(); x.owedAmt = v.owedAmt; }
+      if (need(v.amount > 0, 'Enter the amount')) return false;
+      const x = { kind: 'daily', date: v.date || E.today, amount: v.amount, note: v.note.trim() };
+      if (v.owes) { if (need(v.owedBy.trim() && v.owedAmt > 0, 'Enter who owes you and how much')) return false; x.owedBy = v.owedBy.trim(); x.owedAmt = v.owedAmt; }
       else if (e.id) { x.owedBy = undefined; x.owedAmt = undefined; }
-      e.id ? await api.update(e.id, x) : await api.add(x); toast('Saved');
-    },
-    onDelete: e.id ? () => confirmDel('this expense', () => api.remove(e.id)) : null
-  });
+      e.id ? await api.update(e.id, x) : await api.add(x); toast('Saved ✓');
+    }, onDelete: e.id ? () => askDel('this spending', () => api.remove(e.id)) : null });
 }
 function repayForm(r = {}, person) {
   const people = E.owedPeople().filter(p => p.outstanding > 0.0004 || p.name === r.person);
-  openForm({
-    title: r.id ? 'Edit repayment' : 'Record repayment',
-    fields: [
-      { name: 'person', label: 'Who paid you back', type: 'select', options: people.map(p => [p.name, `${p.name} (owes ${fmt(p.outstanding)})`]), value: r.person || person || people[0]?.name },
-      { name: 'date', label: 'Date', type: 'date', value: r.date || E.today, req: true },
-      { name: 'amount', label: 'Amount received (BD)', type: 'money', value: r.amount ?? people.find(p => p.name === (person || people[0]?.name))?.outstanding, hint: 'Goes back into your daily balance.' }
-    ],
-    onSave: async v => { if (!(v.amount > 0)) { toast('Enter an amount'); return false; } const x = { kind: 'repay', person: v.person, date: v.date, amount: v.amount }; r.id ? await api.update(r.id, x) : await api.add(x); toast('Repayment saved'); },
-    onDelete: r.id ? () => confirmDel('this repayment', () => api.remove(r.id)) : null
-  });
+  if (!people.length) return toast('Nobody owes you right now');
+  const who = r.person || person || people[0].name;
+  form({ title: 'Got money back', color: 'c-daily', lead: 'It goes back into your daily money.', fields: [
+    { name: 'amount', label: 'How much did you get?', type: 'money', value: r.amount ?? people.find(p => p.name === who)?.outstanding, big: true },
+    { name: 'person', label: 'From', type: 'select', options: people.map(p => [p.name, `${p.name} (owes ${fmt(p.outstanding)})`]), value: who },
+    { name: 'date', label: 'Date', type: 'date', value: r.date || E.today }],
+    onSave: async v => { if (need(v.amount > 0, 'Enter the amount')) return false; const x = { kind: 'repay', person: v.person, date: v.date || E.today, amount: v.amount }; r.id ? await api.update(r.id, x) : await api.add(x); toast('Saved ✓'); },
+    onDelete: r.id ? () => askDel('this repayment', () => api.remove(r.id)) : null });
 }
-function personSheet(name) { $('#dlgBody').onclick = null; $('#dlgBody').oninput = null;
+function personSheet(name) {
   const p = E.owedPeople().find(x => x.name === name); if (!p) return;
-  $('#dlgBody').innerHTML = `<h3>${esc(name)}</h3><div class="k"><span>Owes you</span><b class="num">${fmt(p.outstanding)}</b></div>
-   <div class="lbl" style="margin-top:12px">Paid for them</div>${p.entries.map(e => `<div class="row tap" data-act="editItem" data-id="${e.id}"><div class="t">${niceDate(e.date)}<div class="sub">${esc(e.note || '')}</div></div><div class="amt">${m(e.owedAmt)}</div></div>`).join('')}
-   <div class="lbl" style="margin-top:12px">Repaid</div>${p.repays.map(r => `<div class="row tap" data-act="editItem" data-id="${r.id}"><div class="t">${niceDate(r.date)}</div><div class="amt">${m(r.amount)}</div></div>`).join('') || '<div class="sub">Nothing yet</div>'}
-   <div class="btns"><button class="btn sec" data-act="close">Close</button>${p.outstanding > 0 ? `<button class="btn" data-act="repayP" data-n="${esc(name)}">Record repayment</button>` : ''}</div>`;
-  $('#dlg').showModal();
+  sheet(`<h3>${esc(name)}</h3><p class="lead">Owes you <b class="n">${fmt(p.outstanding)}</b></p>
+   <div class="list">${p.entries.map(e => `<div class="item tap" data-a="edit" data-id="${e.id}"><div class="ic">☕️</div><div class="tx"><div class="t1">${esc(e.note || 'Paid for them')}</div><div class="t2">${niceDate(e.date)}</div></div><div class="am">${N(e.owedAmt)}</div></div>`).join('')}
+   ${p.repays.map(r => `<div class="item tap" data-a="edit" data-id="${r.id}"><div class="ic">↩︎</div><div class="tx"><div class="t1">Paid back</div><div class="t2">${niceDate(r.date)}</div></div><div class="am ok">−${N(r.amount)}</div></div>`).join('')}</div>
+   <div class="row2"><button class="btn soft" data-a="close">Close</button>${p.outstanding > 0 ? `<button class="btn c-daily" data-a="repayP" data-n="${esc(name)}">They paid me</button>` : ''}</div>`);
 }
-function dayEntries(d) { $('#dlgBody').onclick = null; $('#dlgBody').oninput = null;
+function daySheet(d) {
   const ds = E.K('daily').filter(e => e.date === d), hs = E.K('hangout').filter(e => e.date === d);
-  $('#dlgBody').innerHTML = `<h3>${niceDateY(d)}</h3>
-   <div class="lbl">Daily</div>${ds.map(e => `<div class="row tap" data-act="editItem" data-id="${e.id}"><div class="t">${esc(e.note || 'Expense')}${e.owedBy ? `<div class="sub">${esc(e.owedBy)} owes ${fmt(e.owedAmt)}</div>` : ''}</div><div class="amt">${m(e.amount)}</div></div>`).join('') || '<div class="sub">No daily entries</div>'}
-   ${hs.length ? `<div class="lbl" style="margin-top:10px">Hangouts</div>${hs.map(e => `<div class="row tap" data-act="editItem" data-id="${e.id}"><div class="t">${esc(e.note || 'Hangout')}</div><div class="amt">${m(e.amount)}</div></div>`).join('')}` : ''}
-   <div class="btns"><button class="btn sec" data-act="close">Close</button><button class="btn" data-act="addDailyOn" data-d="${d}">+ Add</button></div>`;
-  $('#dlg').showModal();
+  sheet(`<h3>${niceDateY(d)}</h3><div class="list">${[...ds.map(e => ['☕️', e]), ...hs.map(e => ['🌙', e])].map(([ic, e]) => `<div class="item tap" data-a="edit" data-id="${e.id}"><div class="ic">${ic}</div><div class="tx"><div class="t1">${esc(e.note || (ic === '🌙' ? 'Outing' : 'Daily spending'))}</div></div><div class="am">${N(e.amount)}</div></div>`).join('') || '<div class="empty">Nothing spent</div>'}</div>
+   <div class="row2"><button class="btn soft" data-a="close">Close</button><button class="btn c-daily" data-a="addDailyOn" data-d="${d}">＋ Add</button></div>`);
 }
 
-// ---------- Hangouts ----------
-function hangBody(s, owner) {
-  const bal = s.balance;
-  const words = bal >= 0 ? `You have <b>${fmt(bal)} BD</b> for outings` : `You've used <b>${fmt(-bal)} BD</b> ahead of coming outings`;
-  return `<div class="card hero"><div class="lbl">Outings budget</div><div class="big num">${fmt(bal)}</div><div class="sub">${words}</div></div>
-   <div class="card"><div class="lbl">Next ${esc(s.weekday)}</div><div class="mid">${s.nextDay ? niceDate(s.nextDay) : '–'}</div><div class="sub">adds <b class="num">${fmt(s.nextShare)}</b> to the outings budget</div></div>
-   ${owner ? '<div class="btns"><button class="btn" data-act="addHang">+ Hangout expense</button></div>' : ''}
-   ${s.upcoming?.length ? `<h2>🗓 Still to come this period</h2><div class="card">${s.upcoming.map(u => `<div class="row"><div class="t">${niceDate(u.date)}</div><div class="amt">+${m(u.share)}</div></div>`).join('')}</div>` : ''}
-   <h2>🧾 Recent outings</h2><div class="card">${s.recent.map(e => `<div class="row ${owner ? 'tap' : ''}" ${owner ? `data-act="editItem" data-id="${e.id}"` : ''}><div class="t"><b>${niceDate(e.date)}</b><div class="sub">${esc(e.note || '')}</div></div><div class="amt">${m(e.amount)}</div></div>`).join('') || '<div class="sub">Nothing yet</div>'}</div>`;
+// ---------- OUTINGS ----------
+function outBody(s, owner) {
+  const bal = s.balance, first = s.nextDay;
+  const sentence = s.periodDays === 0 && bal === 0 ? `Outings get their own money from your next salary. Each ${s.weekday} adds <b>${fmt(s.nextShare)}</b>.`
+    : bal >= 0 ? `You have <b>${fmt(bal)}</b> for outings until the next salary. Any day of the week can use it.` : `You've spent <b>${fmt(-bal)}</b> ahead. It will come out of the next outings money.`;
+  return `<div class="hero c-out"><div class="k">Outings money</div><div class="v n">${fmt(bal)}<small>BD</small></div><div class="s">${sentence}</div>
+    ${s.periodTotal ? `<div class="meter"><i style="width:${Math.max(0, Math.min(100, bal / s.periodTotal * 100))}%"></i></div><div class="s" style="font-size:13.5px">${fmt(s.spentPeriod)} spent of ${fmt(s.periodTotal)} this salary</div>` : ''}</div>
+   ${owner ? '<button class="btn c-out" data-a="addOut">＋ Add an outing</button>' : ''}
+   ${s.upcoming?.length || first ? `<div class="sec"><h2>🗓 ${esc(s.weekday)}s</h2></div><div class="chips">${(s.upcoming?.length ? s.upcoming : [{ date: first, share: s.nextShare }]).map(u => `<div class="chip"><b>${niceDate(u.date)}</b><span>+${fmt(u.share)}</span></div>`).join('')}</div>` : ''}
+   <div class="sec"><h2>Recent outings</h2></div>
+   <div class="list">${s.recent.map(e => `<div class="item ${owner ? 'tap' : ''}" ${owner ? `data-a="edit" data-id="${e.id}"` : ''}><div class="ic bg-out">🌙</div><div class="tx"><div class="t1">${esc(nt(e.note) || 'Outing')}</div><div class="t2">${niceDate(e.date)}</div></div><div class="am">${N(e.amount)}</div></div>`).join('') || '<div class="empty">No outings recorded yet.</div>'}</div>`;
 }
-function pgHang() {
-  const s = E.sharedHangouts(); s.recent = E.K('hangout').sort((a, b) => a.date < b.date ? 1 : -1).slice(0, 40);
-  const k = selKey('hang'), days = E.hangDaysOf(k), sp = E.periodSplit(k);
-  return `${hangBody(s, true)}
-   <h2>🌙 Hangout days</h2>${periodPicker('hang')}
-   <div class="card"><div class="sub" style="margin-bottom:6px">Each hangout day gets what's left of your daily-spending budget: (${fmt(sp.alloc)} − ${fmt(sp.rate)} × ${sp.normalDays}) ÷ ${sp.hangDays} = <b>${fmt(sp.share)}</b></div>
-   <table><tr><th>Day</th><th>Added</th><th>Spent that day</th><th>Balance</th></tr>${days.map(d => `<tr class="${d.date === E.today ? 'today' : ''}"><td>${niceDate(d.date)}</td><td class="num">${fmt(d.share)}</td><td class="num">${d.spent ? fmt(d.spent) : '–'}</td><td class="num ${sg(d.bal)}">${d.bal == null ? '' : fmt(d.bal)}</td></tr>`).join('')}</table>
-   <div class="hint">Outings on other days take from the same budget. Anything left carries over; spending ahead goes negative and later hangout days fill it back.</div></div>
-   <div class="sub center">Shared with: ${(st.access?.viewers || []).map(esc).join(', ') || 'nobody yet (add Bayan in Settings)'}</div>`;
+function pgOut() {
+  const s = E.sharedHangouts(); s.recent = E.K('hangout').sort((a, b) => a.date < b.date ? 1 : -1).slice(0, 30);
+  const sp = E.periodSplit(nextKeyAfterSalary() === E.currentKey ? E.currentKey : E.periodKeyFor(s.nextDay || E.today));
+  return { title: 'Outings', eyebrow: 'Our time out together', html: `${outBody(s, true)}
+   <div class="card" style="font-size:14.5px;color:var(--ink2)"><b style="color:var(--ink)">How it's worked out</b><br>Your daily budget is ${fmt(sp.alloc)}. Every normal day gets ${fmt(sp.rate)} (${sp.normalDays} days = ${fmt(sp.dailyTotal)}). What's left, <b>${fmt(sp.hangTotal)}</b>, is shared across the ${sp.hangDays} ${WEEKDAYS[E.hangWd(E.today)]}s = <b>${fmt(sp.share)}</b> each.</div>
+   <p class="mute center" style="font-size:13px">${(st.access?.viewers || []).length ? `Bayan can see this page (${st.access.viewers.map(esc).join(', ')})` : 'Share this page with Bayan from More → Settings'}</p>` };
 }
-function hangForm(e = {}) {
-  openForm({
-    title: e.id ? 'Edit hangout expense' : 'Hangout expense',
-    fields: [{ name: 'date', label: 'Date', type: 'date', value: e.date || E.today, req: true }, { name: 'amount', label: 'Amount (BD)', type: 'money', value: e.amount }, { name: 'note', label: 'Where / what (optional)', value: e.note || '', hint: 'Bayan can see this note.' }],
-    onSave: async v => { if (!(v.amount > 0)) { toast('Enter an amount'); return false; } const x = { kind: 'hangout', date: v.date, amount: v.amount, note: v.note.trim() }; e.id ? await api.update(e.id, x) : await api.add(x); toast('Saved'); },
-    onDelete: e.id ? () => confirmDel('this hangout expense', () => api.remove(e.id)) : null
-  });
+function outForm(e = {}) {
+  form({ title: e.id ? 'Edit outing' : 'Outing', color: 'c-out', fields: [
+    { name: 'amount', label: 'How much did it cost?', type: 'money', value: e.amount, big: true },
+    { name: 'note', label: 'Where / what (Bayan can see this)', value: e.note || '', ph: 'Dinner, cinema…' },
+    { name: 'date', label: 'Date', type: 'date', value: e.date || E.today }],
+    onSave: async v => { if (need(v.amount > 0, 'Enter the amount')) return false; const x = { kind: 'hangout', date: v.date || E.today, amount: v.amount, note: v.note.trim() }; e.id ? await api.update(e.id, x) : await api.add(x); toast('Saved ✓'); },
+    onDelete: e.id ? () => askDel('this outing', () => api.remove(e.id)) : null });
 }
 function renderViewer() {
   const s = st.shared;
-  $('#app').innerHTML = `<header><h1>Our outings</h1><button class="iconbtn" data-act="signout" aria-label="Sign out">⎋</button></header><main>${s ? hangBody(s, false) + `<div class="sub center">Updated ${s.updatedAt ? new Date(s.updatedAt).toLocaleString() : ''}</div>` : '<div class="card">Nothing shared yet.</div>'}</main>`;
+  $('#app').innerHTML = `<div class="top"><div class="ttl"><div class="eyebrow">Shared with you</div><h1>Our outings</h1></div><button class="round" data-a="signout" aria-label="Sign out">⎋</button></div>
+   <main>${s ? outBody(s, false) + `<p class="mute center" style="font-size:13px">Updated ${s.updatedAt ? new Date(s.updatedAt).toLocaleString() : ''}</p>` : '<div class="card">Nothing shared yet.</div>'}</main>`;
 }
-let sharedTimer = null, lastShared = '';
+let shTimer = null, lastShared = '';
 function queueShared() {
   if (DEMO || st.role !== 'owner') return;
-  clearTimeout(sharedTimer);
-  sharedTimer = setTimeout(() => {
-    const s = E.sharedHangouts(); const j = JSON.stringify(s);
-    if (j === lastShared) return; lastShared = j; api.writeShared({ ...s, updatedAt: Date.now() }).catch(err);
-  }, 800);
+  clearTimeout(shTimer);
+  shTimer = setTimeout(() => { const s = E.sharedHangouts(); const j = JSON.stringify(s); if (j === lastShared) return; lastShared = j; api.writeShared({ ...s, updatedAt: Date.now() }).catch(syncErr); }, 800);
 }
 
-// ---------- Credit card ----------
+// ---------- MORE ----------
+function pgMore() {
+  const c = E.cardSummary(), saved = E.goals().reduce((a, g) => a + E.goalSim(g, E.today).balance, 0);
+  const owe = E.liabs().reduce((a, l) => a + E.liabStatus(l.id).remaining, 0);
+  const it = (p, ic, bg, t, s, v) => `<div class="item tap" data-a="go" data-p="${p}"><div class="ic ${bg}">${ic}</div><div class="tx"><div class="t1">${t}</div><div class="t2">${s}</div></div>${v != null ? `<div class="am">${N(v)}</div>` : ''}<span class="chev">›</span></div>`;
+  return { title: 'More', html: `<div class="list">${it('card', '💳', 'bg-card', 'Credit card', c.due ? `Due ${niceDate(c.due)}` : 'Purchases and payments', c.total)}${it('debts', '📉', 'bg-debt', 'What I owe', 'iPhone and loan from Bayan', owe)}${it('save', '🐷', 'bg-save', 'Savings', 'Pots and how much you will have', saved)}</div>
+   <div class="list">${it('settings', '⚙️', '', 'Settings', 'Sharing, pay days, card, backup', null)}</div>` };
+}
+
+// ---------- CARD ----------
 function pgCard() {
-  const c = E.cardSummary(), mk = ui.cardMonth || E.today.slice(0, 7), mrows = E.cardMonth(mk);
-  const months = []; const fm = (E.K('cardExp').map(e => e.date).sort()[0] || E.today).slice(0, 7); for (let q = fm; q <= E.today.slice(0, 7); q = addMonths(q, 1)) months.push(q);
-  const exps = E.K('cardExp').sort((a, b) => a.date < b.date ? 1 : -1), pays = E.K('cardPay').sort((a, b) => a.date < b.date ? 1 : -1);
-  const ip = c.cardLiabs;
-  return `<div class="card hero"><div class="lbl">Total owed on card</div><div class="big num">${fmt(c.total)}</div>
-    <div class="sub">Expenses ${fmt(c.catTotal)} + ${ip.map(l => `${esc(l.name.split(' (')[0])} ${fmt(l.remaining)}`).join(' + ')}</div>
-    ${c.limit ? `<div class="bar"><i style="width:${Math.min(100, c.total / c.limit * 100)}%"></i></div><div class="sub">Using ${Math.round(c.total / c.limit * 100)}% of ${fmt(c.limit)}</div>` : ''}</div>
-   <div class="grid2"><div class="card"><div class="lbl">Available credit</div><div class="mid num ${sg(c.available)}">${c.available == null ? 'Not set' : fmt(c.available)}</div></div>
-    <div class="card"><div class="lbl">Next payment due</div><div class="mid">${c.due ? niceDate(c.due) : 'Not set'}</div><div class="sub">${c.daysToDue === 0 ? '⚠ Due today' : c.daysToDue != null ? c.daysToDue + ' days left' : ''}</div></div></div>
-   <div class="btns"><button class="btn" data-act="addCardExp">+ Card expense</button><button class="btn sec" data-act="addCardPay">+ Payment</button></div>
-   <h2>📊 Owing by category</h2><div class="card"><table><tr><th>Category</th><th>This month</th><th>Owing</th></tr>
-    ${c.rows.map(r => { const st2 = +r.cap ? (r.month > r.cap ? '<span class="pill neg">Over</span>' : r.month >= .8 * r.cap ? '<span class="pill warn">Near</span>' : '') : ''; return `<tr><td>${esc(r.name)} ${st2}</td><td class="num">${r.month ? fmt(r.month) : '–'}${+r.cap ? `<span class="mute"> / ${fmt(r.cap)}</span>` : ''}</td><td class="num"><b>${r.owing > 0.0004 ? fmt(r.owing) : '–'}</b></td></tr>`; }).join('')}
-    ${ip.map(l => `<tr class="tap" data-act="go" data-p="debts"><td>📱 ${esc(l.name.split(' (')[0])}</td><td></td><td class="num"><b>${fmt(l.remaining)}</b></td></tr>`).join('')}
-    <tr><td><b>Total</b></td><td class="num">${fmt(c.rows.reduce((a, r) => a + r.month, 0))}</td><td class="num"><b>${fmt(c.total)}</b></td></tr></table></div>
-   <h2>📅 Month view</h2><select data-act="cardMonth">${months.reverse().map(q => `<option value="${q}" ${q === mk ? 'selected' : ''}>${monthLabel(q)}</option>`).join('')}</select>
-   <div class="card"><table><tr><th>Category</th><th>Spent</th><th>Paid</th><th>Owing at end</th></tr>${mrows.map(r => `<tr><td>${esc(r.name)}</td><td class="num">${r.spent ? fmt(r.spent) : '–'}</td><td class="num">${r.paid ? fmt(r.paid) : '–'}</td><td class="num">${r.owingEnd > 0.0004 ? fmt(r.owingEnd) : '–'}</td></tr>`).join('')}
-    <tr><td><b>Total</b></td><td class="num"><b>${fmt(mrows.reduce((a, r) => a + r.spent, 0))}</b></td><td class="num"><b>${fmt(mrows.reduce((a, r) => a + r.paid, 0))}</b></td><td class="num"><b>${fmt(mrows.reduce((a, r) => a + r.owingEnd, 0))}</b></td></tr></table></div>
-   <h2>🧾 Expenses</h2><div class="card">${exps.slice(0, ui.cardAll ? 9999 : 15).map(e => `<div class="row tap" data-act="editItem" data-id="${e.id}"><div class="t"><b>${esc(e.cat)}</b><div class="sub">${niceDateY(e.date)}${e.desc ? ' · ' + esc(e.desc) : ''}</div></div><div class="amt">${m(e.amount)}</div></div>`).join('') || '<div class="sub">None yet</div>'}
-    ${exps.length > 15 && !ui.cardAll ? `<button class="btn sec sm" data-act="cardAll">Show all ${exps.length}</button>` : ''}</div>
-   <h2>💳 Payments</h2><div class="card">${pays.slice(0, ui.cardAll ? 9999 : 10).map(p => `<div class="row tap" data-act="editItem" data-id="${p.id}"><div class="t"><b>${esc(p.cat)}</b> <span class="pill gray">${p.type}</span><div class="sub">${niceDateY(p.date)}</div></div><div class="amt">${m(p.amount)}</div></div>`).join('') || '<div class="sub">None yet</div>'}</div>`;
+  const c = E.cardSummary(), owing = c.rows.filter(r => r.owing > 0.0004), clear = c.rows.filter(r => r.owing <= 0.0004);
+  let body = '';
+  if (ui.cardView === 'owe') {
+    body = `<div class="list">${owing.map(r => `<div class="item"><div class="ic bg-card">${CAT_IC[r.name] || '💳'}</div><div class="tx"><div class="t1">${esc(r.name)}</div><div class="t2">${r.month ? `${fmt(r.month)} spent this month` : 'Nothing new this month'}${+r.cap ? ` · limit ${fmt(r.cap)}` : ''}</div></div><div class="am">${N(r.owing)}</div></div>`).join('')}
+     ${c.cardLiabs.map(l => `<div class="item tap" data-a="go" data-p="debts"><div class="ic bg-debt">📱</div><div class="tx"><div class="t1">${esc(shortName(l))}</div><div class="t2">Paying it off monthly</div></div><div class="am">${N(l.remaining)}</div><span class="chev">›</span></div>`).join('')}</div>
+     ${clear.length ? `<p class="mute" style="font-size:14px;margin:8px 6px">✓ Nothing owed for ${clear.map(r => esc(r.name)).join(', ')}</p>` : ''}`;
+  } else if (ui.cardView === 'act') {
+    const act = [...E.K('cardExp').map(e => ({ ...e, pay: false })), ...E.K('cardPay').map(p => ({ ...p, pay: true }))].sort((a, b) => a.date < b.date ? 1 : a.date > b.date ? -1 : 0);
+    body = `<div class="list">${act.slice(0, ui.cardAll ? 9999 : 25).map(e => `<div class="item tap" data-a="edit" data-id="${e.id}"><div class="ic ${e.pay ? 'bg-save' : 'bg-card'}">${e.pay ? '✓' : CAT_IC[e.cat] || '💳'}</div><div class="tx"><div class="t1">${e.pay ? `Paid off ${esc(e.cat)}` : esc(e.desc || e.cat)}</div><div class="t2">${niceDateY(e.date)}${e.pay ? ` · ${e.type}` : e.desc ? ' · ' + esc(e.cat) : ''}</div></div><div class="am ${e.pay ? 'ok' : ''}">${e.pay ? '−' : ''}${N(e.amount)}</div></div>`).join('') || '<div class="empty">Nothing yet</div>'}</div>
+     ${act.length > 25 && !ui.cardAll ? '<button class="btn soft" data-a="cardAll">Show all</button>' : ''}`;
+  } else {
+    const mk = ui.cardMonth || E.today.slice(0, 7), rows = E.cardMonth(mk).filter(r => r.spent || r.paid || r.owingEnd > 0.0004);
+    const fm = (E.K('cardExp').map(e => e.date).sort()[0] || E.today).slice(0, 7), ms = []; for (let q = fm; q <= E.today.slice(0, 7); q = addMonths(q, 1)) ms.unshift(q);
+    body = `<div class="fld"><select data-a="cardMonth">${ms.map(q => `<option value="${q}" ${q === mk ? 'selected' : ''}>${monthLabel(q)}</option>`).join('')}</select></div>
+     <div class="card" style="padding:8px 12px"><table><tr><th>Category</th><th>Spent</th><th>Paid</th><th>Owing</th></tr>${rows.map(r => `<tr><td>${CAT_IC[r.name] || ''} ${esc(r.name)}</td><td class="n">${r.spent ? fmt(r.spent) : '–'}</td><td class="n">${r.paid ? fmt(r.paid) : '–'}</td><td class="n">${r.owingEnd > 0.0004 ? fmt(r.owingEnd) : '–'}</td></tr>`).join('')}
+     <tr><td><b>Total</b></td><td class="n"><b>${fmt(rows.reduce((a, r) => a + r.spent, 0))}</b></td><td class="n"><b>${fmt(rows.reduce((a, r) => a + r.paid, 0))}</b></td><td class="n"><b>${fmt(rows.reduce((a, r) => a + r.owingEnd, 0))}</b></td></tr></table></div>`;
+  }
+  return { title: 'Credit card', back: true, html: `
+   <div class="hero c-card"><div class="k">You owe on the card</div><div class="v n">${fmt(c.total)}<small>BD</small></div>
+    <div class="s">${c.due ? `Next payment due <b>${niceDate(c.due)}</b> (${c.daysToDue === 0 ? 'today!' : daysWord(c.daysToDue)})` : ''}</div>
+    ${c.limit ? `<div class="meter"><i style="width:${Math.min(100, c.total / c.limit * 100)}%"></i></div><div class="s" style="font-size:13.5px">${fmt(c.available)} of ${fmt(c.limit)} limit still free</div>` : ''}</div>
+   <div class="row2"><button class="btn c-card" data-a="addCardExp">＋ Purchase</button><button class="btn soft" data-a="addCardPay">Pay off</button></div>
+   <div class="seg">${[['owe', 'What I owe'], ['act', 'Activity'], ['month', 'By month']].map(([v, l]) => `<button class="${ui.cardView === v ? 'on' : ''}" data-a="cview" data-v="${v}">${l}</button>`).join('')}</div>${body}` };
 }
 function cardExpForm(e = {}) {
-  openForm({
-    title: e.id ? 'Edit card expense' : 'Card expense',
-    fields: [{ name: 'date', label: 'Date', type: 'date', value: e.date || E.today, req: true }, { name: 'cat', label: 'Category', type: 'select', options: E.cats().map(c => c.name), value: e.cat },
-      { name: 'desc', label: 'Description (optional)', value: e.desc || '' }, { name: 'amount', label: 'Amount (BD)', type: 'money', value: e.amount }],
-    onSave: async v => { if (!(v.amount > 0)) { toast('Enter an amount'); return false; } const x = { kind: 'cardExp', date: v.date, cat: v.cat, desc: v.desc.trim(), amount: v.amount }; e.id ? await api.update(e.id, x) : await api.add(x); toast('Saved'); },
-    onDelete: e.id ? () => confirmDel('this expense', () => api.remove(e.id)) : null
-  });
+  form({ title: e.id ? 'Edit card purchase' : 'Card purchase', color: 'c-card', fields: [
+    { name: 'amount', label: 'Amount', type: 'money', value: e.amount, big: true },
+    { name: 'cat', label: 'Category', type: 'select', options: E.cats().map(c => [c.name, `${CAT_IC[c.name] || '💳'} ${c.name}`]), value: e.cat },
+    { name: 'desc', label: 'Description (optional)', value: e.desc || '' },
+    { name: 'date', label: 'Date', type: 'date', value: e.date || E.today }],
+    onSave: async v => { if (need(v.amount > 0, 'Enter the amount')) return false; const x = { kind: 'cardExp', date: v.date || E.today, cat: v.cat, desc: v.desc.trim(), amount: v.amount }; e.id ? await api.update(e.id, x) : await api.add(x); toast('Saved ✓'); },
+    onDelete: e.id ? () => askDel('this purchase', () => api.remove(e.id)) : null });
 }
 function cardPayForm(p = {}) {
-  openForm({
-    title: p.id ? 'Edit card payment' : 'Card payment',
-    fields: [{ name: 'date', label: 'Date', type: 'date', value: p.date || E.today, req: true },
-      { name: 'cat', label: 'Category', type: 'select', options: E.cats().map(c => c.name), value: p.cat || E.cardSummary().rows.find(r => r.owing > 0.0004)?.name },
-      { name: 'type', label: 'Full or partial', type: 'select', options: ['Full', 'Partial'], value: p.type || 'Full' },
-      { name: 'amount', label: 'Amount (BD)', type: 'money', value: p.amount, req: false, live: v => { const ow = E.catOwing(v.cat, v.date, p.id); hint('cat', `Owing in this category on that date: <b>${fmt(ow)}</b>`); showFld('amount', v.type === 'Partial'); hint('amount', ''); } }],
-    extra: '<div class="hint">For iPhone payments use the Liabilities page.</div>',
+  const def = p.cat || E.cardSummary().rows.find(r => r.owing > 0.0004)?.name || E.cats()[0]?.name;
+  form({ title: p.id ? 'Edit card payment' : 'Pay off the card', color: 'c-card', lead: 'For the iPhone, use What I owe → iPhone.', fields: [
+    { name: 'cat', label: 'Which category?', type: 'select', options: E.cats().map(c => [c.name, `${CAT_IC[c.name] || '💳'} ${c.name} — owes ${fmt(E.catOwing(c.name, E.today, p.id))}`]), value: def },
+    { name: 'type', type: 'seg', label: 'How much?', options: [['Full', 'All of it'], ['Partial', 'Part of it']], value: p.type || 'Full' },
+    { name: 'amount', label: 'Amount', type: 'money', value: p.amount },
+    { name: 'date', label: 'Date', type: 'date', value: p.date || E.today, live: v => { show('amount', v.type === 'Partial'); hint('type', v.type === 'Full' ? `Pays <b>${fmt(E.catOwing(v.cat, v.date || E.today, p.id))}</b>` : ''); } }],
     onSave: async v => {
-      const ow = E.catOwing(v.cat, v.date, p.id), amt = v.type === 'Full' ? r3(ow) : v.amount;
-      if (!(amt > 0)) { toast(v.type === 'Full' ? 'Nothing owing in this category on that date' : 'Enter an amount'); return false; }
-      const x = { kind: 'cardPay', date: v.date, cat: v.cat, type: v.type, amount: amt }; p.id ? await api.update(p.id, x) : await api.add(x); toast(`Payment of ${fmt(amt)} saved`);
-    },
-    onDelete: p.id ? () => confirmDel('this payment', () => api.remove(p.id)) : null
-  });
+      const ow = E.catOwing(v.cat, v.date || E.today, p.id), amt = v.type === 'Full' ? r3(ow) : v.amount;
+      if (need(amt > 0, v.type === 'Full' ? 'Nothing owed in this category' : 'Enter the amount')) return false;
+      const x = { kind: 'cardPay', date: v.date || E.today, cat: v.cat, type: v.type, amount: amt }; p.id ? await api.update(p.id, x) : await api.add(x); toast(`Paid ${fmt(amt)} ✓`);
+    }, onDelete: p.id ? () => askDel('this payment', () => api.remove(p.id)) : null });
 }
 
-// ---------- Liabilities ----------
+// ---------- WHAT I OWE ----------
 function pgDebts() {
-  return E.liabs().map(L => {
-    const s = E.liabStatus(L.id);
-    const head = `<div class="card ${L.onCard ? 'hero' : ''}"><div class="lbl">${esc(L.name)}</div><div class="big num">${fmt(s.remaining)}</div><div class="sub">left of ${fmt(s.total)} · ${Math.round(s.pct * 100)}% paid</div>
-      <div class="bar"><i style="width:${s.pct * 100}%"></i></div><div class="sub">${s.remaining <= 0.0004 ? '🎉 Paid off' : s.payoff ? `Expected payoff: ${s.payoff}` : ''}${!L.auto && s.avg ? ` · average ${fmt(s.avg)} a month` : ''}</div></div>`;
-    if (L.auto) {
-      return `<h2>${L.onCard ? '💳' : '🤝'} ${esc(L.name)}</h2>${head}<div class="card"><div class="lbl">Schedule · paid automatically on each salary day</div><table><tr><th>#</th><th>Salary</th><th>Amount</th><th>Status</th></tr>
-        ${s.sched.map(x => `<tr><td>${x.n}</td><td style="text-align:left">${E.period(x.key).label.replace(' salary', '')}</td><td class="num">${fmt(x.amount)}</td><td>${x.paid ? '<span class="pill">Paid</span>' : '<span class="pill gray">Upcoming</span>'}</td></tr>`).join('')}</table>
-        ${s.manual.length ? `<div class="lbl" style="margin-top:10px">Extra payments</div>${s.manual.map(p => `<div class="row tap" data-act="editItem" data-id="${p.id}"><div class="t">${niceDateY(p.date)}</div><div class="amt">${m(p.amount)}</div></div>`).join('')}` : ''}
-        <div class="btns"><button class="btn sec sm" data-act="addLiabPay" data-l="${L.id}">+ Extra payment</button><button class="btn sec sm" data-act="editLiab" data-l="${L.id}">Edit</button></div>
-        <div class="hint">The installment comes from the "${esc(E.linesFor(E.currentKey).lines.find(l => l.liab === L.id)?.name || 'loan')}" budget. Change it on the Budget page.</div></div>`;
-    }
-    return `<h2>${L.onCard ? '📱' : '📉'} ${esc(L.name)}</h2>${head}<div class="btns"><button class="btn" data-act="addLiabPay" data-l="${L.id}">+ Payment</button><button class="btn sec" data-act="editLiab" data-l="${L.id}">Edit</button></div>
-      <div class="card"><div class="lbl">Payments</div>${[...s.manual].reverse().map(p => `<div class="row tap" data-act="editItem" data-id="${p.id}"><div class="t"><b>${niceDateY(p.date)}</b><div class="sub">${p.fromGoal ? 'From ' + esc(E.goals().find(g => g.id === p.fromGoal)?.name || 'savings') : esc(p.note || '')}</div></div><div class="amt">${m(p.amount)}</div></div>`).join('') || '<div class="sub">No payments yet</div>'}
-      ${L.onCard ? '<div class="hint">Linked to the credit card: what is left here is part of "Total owed on card".</div>' : ''}</div>`;
-  }).join('') + `<div class="btns"><button class="btn sec" data-act="editLiab" data-l="">+ Add a liability</button></div>`;
+  return { title: 'What I owe', back: true, html: E.liabs().map(L => {
+    const s = E.liabStatus(L.id), left = s.sched.filter(x => !x.paid).length;
+    const sentence = s.remaining <= 0.0004 ? '🎉 All paid off!' : L.auto ? `${left} payment${left === 1 ? '' : 's'} of ${fmt(s.sched.find(x => !x.paid)?.amount || 0)} left · done with the ${s.payoff}` : `Paid ${fmt(s.paid)} so far${s.payoff ? ` · at your average pace, done by ${s.payoff}` : ''}`;
+    return `<div class="hero ${L.onCard ? 'c-card' : 'c-debt'}"><div class="k">${L.onCard ? '📱' : '🤝'} ${esc(L.name)}</div><div class="v n">${fmt(s.remaining)}<small>BD left</small></div>
+      <div class="meter"><i style="width:${s.pct * 100}%"></i></div><div class="s">${Math.round(s.pct * 100)}% of ${fmt(s.total)} paid · ${sentence}</div></div>
+     ${L.auto ? `<div class="list">${s.sched.map(x => `<div class="item"><button class="chk ${x.paid ? 'on' : ''}" style="pointer-events:none">${x.paid ? '✓' : ''}</button><div class="tx"><div class="t1">${monthLabel(x.key)} salary</div><div class="t2">${x.paid ? 'Paid' : niceDateY(x.date)}</div></div><div class="am">${N(x.amount)}</div></div>`).join('')}
+        ${s.manual.map(p => `<div class="item tap" data-a="edit" data-id="${p.id}"><div class="ic">➕</div><div class="tx"><div class="t1">Extra payment</div><div class="t2">${niceDateY(p.date)}</div></div><div class="am">${N(p.amount)}</div></div>`).join('')}</div>
+        <div class="row2"><button class="btn soft" data-a="addLiabPay" data-l="${L.id}">＋ Extra payment</button><button class="btn soft" data-a="editLiab" data-l="${L.id}">Edit</button></div>`
+      : `<div class="row2"><button class="btn ${L.onCard ? 'c-card' : 'c-debt'}" data-a="addLiabPay" data-l="${L.id}">＋ Payment</button><button class="btn soft" data-a="editLiab" data-l="${L.id}">Edit</button></div>
+        <div class="list">${[...s.manual].reverse().map(p => `<div class="item tap" data-a="edit" data-id="${p.id}"><div class="ic">✓</div><div class="tx"><div class="t1">${monthLabel(p.date.slice(0, 7))}</div><div class="t2">${p.fromGoal ? '🐷 From ' + esc(E.goals().find(g => g.id === p.fromGoal)?.name || 'savings') : esc(nt(p.note) || niceDateY(p.date))}</div></div><div class="am">${N(p.amount)}</div></div>`).join('') || '<div class="empty">No payments yet</div>'}</div>`}
+     <div style="height:14px"></div>`;
+  }).join('') + `<button class="btn soft" data-a="editLiab" data-l="">＋ Add something I owe</button>` };
 }
 function liabPayForm(id, p = {}) {
   const L = E.liabs().find(l => l.id === (p.liab || id)), gs = E.goals();
   const def = p.id ? (p.fromGoal || '') : (L.onCard ? (gs.find(g => /emergency/i.test(g.name))?.id || '') : '');
-  openForm({
-    title: (p.id ? 'Edit payment · ' : 'Payment · ') + L.name,
-    fields: [{ name: 'date', label: 'Date', type: 'date', value: p.date || E.today, req: true }, { name: 'amount', label: 'Amount (BD)', type: 'money', value: p.amount },
-      { name: 'fromGoal', label: 'Paid from savings', type: 'select', options: [['', 'Not from savings'], ...gs.map(g => [g.id, `${g.name} (has ${fmt(E.goalSim(g, E.today).balance)})`])], value: def, hint: 'If you choose a savings goal, the amount is taken out of that goal.' },
-      { name: 'note', label: 'Note (optional)', value: p.note || '' }],
-    onSave: async v => { if (!(v.amount > 0)) { toast('Enter an amount'); return false; } const x = { kind: 'liabPay', liab: L.id, date: v.date, amount: v.amount, note: v.note.trim(), fromGoal: v.fromGoal || undefined }; if (!p.id && !v.fromGoal) delete x.fromGoal; p.id ? await api.update(p.id, x) : await api.add(x); toast('Payment saved'); },
-    onDelete: p.id ? () => confirmDel('this payment', () => api.remove(p.id)) : null
-  });
+  form({ title: shortName(L), color: L.onCard ? 'c-card' : 'c-debt', lead: p.id ? 'Edit payment' : 'Record a payment', fields: [
+    { name: 'amount', label: 'Amount paid', type: 'money', value: p.amount, big: true },
+    { name: 'fromGoal', label: 'Paid from', type: 'select', options: [['', 'My normal money'], ...gs.map(g => [g.id, `🐷 ${g.name} (has ${fmt(E.goalSim(g, E.today).balance)})`])], value: def, hint: 'If you pick a savings pot, the amount comes out of it.' },
+    { name: 'date', label: 'Date', type: 'date', value: p.date || E.today }],
+    onSave: async v => { if (need(v.amount > 0, 'Enter the amount')) return false; const x = { kind: 'liabPay', liab: L.id, date: v.date || E.today, amount: v.amount, note: p.note || '' }; if (v.fromGoal) x.fromGoal = v.fromGoal; else if (p.id) x.fromGoal = undefined; p.id ? await api.update(p.id, x) : await api.add(x); toast('Payment saved ✓'); },
+    onDelete: p.id ? () => askDel('this payment', () => api.remove(p.id)) : null });
 }
 function liabForm(id) {
   const L = E.liabs().find(l => l.id === id) || { id: 'l' + Date.now().toString(36), name: '', total: null, onCard: false, auto: false, start: E.currentKey };
-  openForm({
-    title: id ? 'Edit liability' : 'New liability',
-    fields: [{ name: 'name', label: 'Name', value: L.name, req: true }, { name: 'total', label: 'Total amount (BD)', type: 'money', value: L.total },
-      ...(L.auto ? [{ name: 'installments', label: 'Number of installments', type: 'number', value: L.installments }] : []),
-      { name: 'onCard', type: 'check', text: 'It is on my credit card (adds to card total)', value: L.onCard }],
-    onSave: async v => { const liabs = E.liabs().filter(l => l.id !== L.id).concat({ ...L, name: v.name, total: v.total, onCard: v.onCard, ...(L.auto ? { installments: +v.installments } : {}) }); await api.setConfig('settings', { ...st.settings, liabilities: liabs }); toast('Saved'); },
-    onDelete: id && !L.auto ? () => confirmDel(L.name + ' and keep its payments hidden', () => api.setConfig('settings', { ...st.settings, liabilities: E.liabs().filter(l => l.id !== id) })) : null
-  });
+  form({ title: id ? 'Edit' : 'Something I owe', fields: [
+    { name: 'name', label: 'Name', value: L.name }, { name: 'total', label: 'Total amount', type: 'money', value: L.total, big: true },
+    ...(L.auto ? [{ name: 'installments', label: 'Number of payments', type: 'number', value: L.installments }] : []),
+    { name: 'onCard', type: 'check', text: 'It is on my credit card', value: L.onCard }],
+    onSave: async v => { if (need(v.name.trim() && v.total > 0, 'Enter a name and the total')) return false; const ls = E.liabs().filter(l => l.id !== L.id).concat({ ...L, name: v.name.trim(), total: v.total, onCard: v.onCard, ...(L.auto ? { installments: +v.installments } : {}) }); await saveSettings({ liabilities: ls }); toast('Saved ✓'); },
+    onDelete: id && !L.auto ? () => askDel(L.name, () => saveSettings({ liabilities: E.liabs().filter(l => l.id !== id) })) : null });
 }
 
-// ---------- Savings ----------
+// ---------- SAVINGS ----------
 function pgSave() {
-  const gs = E.goals(), now = gs.map(g => ({ g, s: E.goalSim(g, E.today) }));
-  const pm = ui.projMonth || addMonths(E.today.slice(0, 7), 6);
-  const pmEnd = addDays(addMonths(pm, 1) + '-01', -1);
-  const proj = gs.map(g => ({ g, s: E.goalSim(g, pmEnd) }));
-  const nk = E.today >= E.period(E.currentKey).start ? addMonths(E.currentKey, 1) : E.currentKey;
-  const months = []; for (let q = E.today.slice(0, 7); q <= addMonths(E.today.slice(0, 7), 36); q = addMonths(q, 1)) months.push(q);
-  return `<div class="card hero"><div class="lbl">Total saved now</div><div class="big num">${fmt(now.reduce((a, x) => a + x.s.balance, 0))}</div><div class="sub">across ${gs.length} goal(s)</div></div>
-   <div class="btns"><button class="btn" data-act="goalForm" data-id="">+ New savings goal</button></div>
+  const gs = E.goals(), now = gs.map(g => ({ g, s: E.goalSim(g, E.today) })), nk = nextKeyAfterSalary();
+  const pm = ui.projMonth || addMonths(E.today.slice(0, 7), 6), pmEnd = addDays(addMonths(pm, 1) + '-01', -1);
+  const proj = gs.map(g => E.goalSim(g, pmEnd).balance), tot = now.reduce((a, x) => a + x.s.balance, 0);
+  const ms = []; for (let q = E.today.slice(0, 7); q <= addMonths(E.today.slice(0, 7), 36); q = addMonths(q, 1)) ms.push(q);
+  return { title: 'Savings', back: true, html: `
+   <div class="hero c-save"><div class="k">Saved in total</div><div class="v n">${fmt(tot)}<small>BD</small></div><div class="s">Next salary puts away <b>${fmt(gs.reduce((a, g) => a + E.goalContribFor(g, nk), 0))}</b> more.</div></div>
    ${now.map(({ g, s }) => {
-    const next = E.goalContribFor(g, nk), pct = g.mode === 'target' && g.target ? Math.max(0, Math.min(1, s.balance / g.target)) : null;
-    return `<div class="card tap" data-act="goalSheet" data-id="${g.id}"><div style="display:flex;gap:8px;align-items:center"><b style="flex:1">${esc(g.name)}</b><span class="pill ${g.mode === 'fixed' ? 'gray' : ''}">${g.mode === 'fixed' ? 'Fixed monthly' : 'Goal'}</span></div>
-     <div class="mid num ${sg(s.balance)}">${fmt(s.balance)}</div>
-     ${pct != null ? `<div class="bar"><i style="width:${pct * 100}%"></i></div><div class="sub">${fmt(g.target)} needed by ${niceDateY(s.nextDue || g.due)}${g.repeat ? ' · repeats yearly' : ''}</div>` : `<div class="sub">${esc(g.note || '')}</div>`}
-     <div class="sub">Next salary (${E.period(nk).label.replace(' salary', '')}): saves <b class="num">${fmt(next)}</b></div></div>`;
+    const nxt = E.goalContribFor(g, nk), due = s.nextDue || g.due, pct = g.mode === 'target' ? Math.max(0, Math.min(1, s.balance / g.target)) : null;
+    const line = g.mode === 'target' ? `Saving <b>${fmt(nxt)}</b> each salary to have <b>${fmt(g.target)}</b> by ${niceDateY(due)}${g.repeat ? ' (every year)' : ''}` : `Saving <b>${fmt(nxt)}</b> every salary${g.note ? ' · ' + esc(g.note) : ''}`;
+    return `<div class="card tap" data-a="goal" data-id="${g.id}"><div style="display:flex;align-items:center;gap:10px"><div class="ic bg-save" style="width:36px;height:36px;border-radius:12px;display:grid;place-items:center">🐷</div><b style="flex:1;font-size:17px">${esc(g.name)}</b><b class="n ${neg(s.balance)}" style="font-size:20px">${fmt(s.balance)}</b></div>
+     ${pct != null ? `<div class="bar"><i style="width:${pct * 100}%;background:var(--save)"></i></div>` : '<div style="height:8px"></div>'}<div style="font-size:14px;color:var(--ink2)">${line}</div></div>`;
   }).join('')}
-   <h2>🔮 How much will I have?</h2><select data-act="projMonth">${months.map(q => `<option value="${q}" ${q === pm ? 'selected' : ''}>End of ${monthLabel(q)}</option>`).join('')}</select>
-   <div class="card"><table><tr><th>Goal</th><th>Now</th><th>End of ${monthLabel(pm)}</th></tr>${proj.map(({ g, s }, i) => `<tr><td>${esc(g.name)}</td><td class="num">${fmt(now[i].s.balance)}</td><td class="num"><b>${fmt(s.balance)}</b></td></tr>`).join('')}
-    <tr><td><b>Total</b></td><td class="num">${fmt(now.reduce((a, x) => a + x.s.balance, 0))}</td><td class="num"><b>${fmt(proj.reduce((a, x) => a + x.s.balance, 0))}</b></td></tr></table>
-    <div class="hint">Assumes each salary's savings are put aside as planned, goals are cashed out on their due dates, and payments you recorded from savings are taken out.</div></div>`;
+   <button class="btn c-save" data-a="goalForm" data-id="">＋ New savings pot</button>
+   <div class="sec"><h2>🔮 How much will I have?</h2></div>
+   <div class="fld"><select data-a="projMonth">${ms.map(q => `<option value="${q}" ${q === pm ? 'selected' : ''}>At the end of ${monthLabel(q)}</option>`).join('')}</select></div>
+   <div class="list">${gs.map((g, i) => `<div class="item"><div class="tx"><div class="t1">${esc(g.name)}</div><div class="t2">now ${fmt(now[i].s.balance)}</div></div><div class="am n">${fmt(proj[i])}</div></div>`).join('')}
+    <div class="item"><div class="tx"><div class="t1">Total</div></div><div class="am n" style="font-size:18px">${fmt(proj.reduce((a, b) => a + b, 0))}</div></div></div>
+   <p class="mute" style="font-size:13px;margin:6px">Assumes you put each salary's savings aside, and pots are spent on their due dates.</p>` };
 }
-function goalSheet(id) { $('#dlgBody').onclick = null; $('#dlgBody').oninput = null;
-  const g = E.goals().find(x => x.id === id), s = E.goalSim(g, E.today), fut = E.goalSim(g, addDays(E.today, 400));
-  const ev = fut.events.filter(e => e.date > E.today).slice(0, 14);
-  $('#dlgBody').innerHTML = `<h3>${esc(g.name)}</h3><div class="k"><span>Saved now</span><b class="num">${fmt(s.balance)}</b></div>
-   ${g.mode === 'target' ? `<div class="k"><span>Target</span><span class="num">${fmt(g.target)} by ${niceDateY(s.nextDue || g.due)}</span></div>` : `<div class="k"><span>Saves each salary</span><span class="num">${fmt(E.fixedMonthly(g, E.currentKey))}</span></div>`}
-   <div class="lbl" style="margin-top:12px">History</div>${[...s.events].reverse().slice(0, 20).map(e => `<div class="row"><div class="t">${niceDateY(e.date)}<div class="sub">${esc(e.note)}</div></div><div class="amt ${e.amount < 0 ? 'neg' : 'pos'} num">${e.amount > 0 ? '+' : ''}${fmt(e.amount)}</div></div>`).join('')}
-   ${(+g.opening) ? `<div class="row"><div class="t">Opening balance<div class="sub">from ${E.period(g.startPeriod).label}</div></div><div class="amt num">${fmt(g.opening)}</div></div>` : ''}
-   <div class="lbl" style="margin-top:12px">Coming up</div>${ev.map(e => `<div class="row"><div class="t">${niceDateY(e.date)}<div class="sub">${esc(e.note)}</div></div><div class="amt ${e.amount < 0 ? 'neg' : 'pos'} num">${e.amount > 0 ? '+' : ''}${fmt(e.amount)}</div></div>`).join('') || '<div class="sub">Nothing scheduled</div>'}
-   <div class="btns"><button class="btn sec" data-act="goalOut" data-id="${id}">Take money out</button><button class="btn" data-act="goalForm" data-id="${id}">Edit goal</button></div>
-   <div class="btns"><button class="btn sec" data-act="close">Close</button></div>`;
-  $('#dlg').showModal();
+function goalSheet(id) {
+  const g = E.goals().find(x => x.id === id), s = E.goalSim(g, E.today), fut = E.goalSim(g, addDays(E.today, 400)).events.filter(e => e.date > E.today).slice(0, 12);
+  const row = e => `<div class="item"><div class="tx"><div class="t1">${esc(e.note)}</div><div class="t2">${niceDateY(e.date)}</div></div><div class="am ${e.amount < 0 ? 'neg' : 'ok'} n">${e.amount > 0 ? '+' : ''}${fmt(e.amount)}</div></div>`;
+  sheet(`<h3>🐷 ${esc(g.name)}</h3><p class="lead">Has <b class="n">${fmt(s.balance)}</b> now</p>
+   <div class="sec" style="margin-top:8px"><h2 style="font-size:17px">Coming up</h2></div><div class="list">${fut.map(row).join('') || '<div class="empty">Nothing planned</div>'}</div>
+   <div class="sec"><h2 style="font-size:17px">So far</h2></div><div class="list">${[...s.events].reverse().slice(0, 12).map(row).join('')}${+g.opening ? `<div class="item"><div class="tx"><div class="t1">Already saved before</div><div class="t2">${monthLabel(g.startPeriod)} salary</div></div><div class="am n">${fmt(g.opening)}</div></div>` : ''}</div>
+   <div class="row2"><button class="btn soft" data-a="goalOut" data-id="${id}">Take money out</button><button class="btn c-save" data-a="goalForm" data-id="${id}">Edit pot</button></div>
+   <button class="btn soft" data-a="close">Close</button>`);
 }
 function goalForm(id) {
-  const g = E.goals().find(x => x.id === id) || { mode: 'target', startPeriod: E.today >= E.period(E.currentKey).start ? addMonths(E.currentKey, 1) : E.currentKey, opening: 0, repeat: false, autoCash: true };
-  const opts = []; for (let q = E.firstKey; q <= addMonths(E.currentKey, 24); q = addMonths(q, 1)) opts.push([q, E.period(q).label]);
-  openForm({
-    title: id ? 'Edit savings goal' : 'New savings goal',
-    fields: [
-      { name: 'name', label: 'Name', value: g.name, req: true },
-      { name: 'mode', label: 'Type', type: 'select', options: [['target', 'Save a total by a date (auto monthly)'], ['fixed', 'Save a fixed amount every salary']], value: g.mode },
-      { name: 'target', label: 'Total I want to save (BD)', type: 'money', value: g.target, req: false },
-      { name: 'due', label: 'When I need to cash it', type: 'date', value: g.due || '' },
-      { name: 'repeat', type: 'check', text: 'Repeats every year (e.g. insurance, birthday)', value: g.repeat },
-      { name: 'autoCash', type: 'check', text: 'Take it out automatically on the due date', value: g.autoCash !== false },
-      { name: 'monthly', label: 'Amount each salary (BD)', type: 'money', value: g.mode === 'fixed' ? E.fixedMonthly(g, E.currentKey) : g.monthly, req: false },
-      { name: 'startPeriod', label: 'Start saving from', type: 'select', options: opts, value: g.startPeriod },
-      { name: 'opening', label: 'Already saved before that (BD)', type: 'money', value: g.opening || 0, req: false, live: v => {
-        const t = v.mode === 'target'; ['target', 'due', 'repeat', 'autoCash'].forEach(n => showFld(n, t)); showFld('monthly', !t);
-        if (t && v.target > 0 && v.due) { let n = 0; for (let q = v.startPeriod; E.period(q).start <= v.due && n < 400; q = addMonths(q, 1)) n++; hint('due', n ? `≈ <b>${fmt(Math.max(0, v.target - (v.opening || 0)) / n)}</b> each salary over ${n} salaries` : 'Due date is before the start salary'); }
-        if (!t && id && v.monthly !== E.fixedMonthly(g, E.currentKey)) hint('monthly', 'New amount applies from the next salary; past months keep the old one.'); else hint('monthly', '');
-      } }
-    ],
+  const g = E.goals().find(x => x.id === id) || { mode: 'target', startPeriod: nextKeyAfterSalary(), opening: 0, repeat: false, autoCash: true };
+  const opts = []; for (let q = E.firstKey; q <= addMonths(E.currentKey, 24); q = addMonths(q, 1)) opts.push([q, `${monthLabel(q)} salary`]);
+  form({ title: id ? 'Edit savings pot' : 'New savings pot', color: 'c-save', fields: [
+    { name: 'name', label: 'Name', value: g.name, ph: 'e.g. New car' },
+    { name: 'mode', type: 'seg', label: 'How do you want to save?', options: [['target', 'Reach a total'], ['fixed', 'Same amount monthly']], value: g.mode },
+    { name: 'target', label: 'Total I need', type: 'money', value: g.target, big: true },
+    { name: 'due', label: 'When I need it', type: 'date', value: g.due || '' },
+    { name: 'repeat', type: 'check', text: 'Every year (insurance, birthday…)', value: g.repeat },
+    { name: 'monthly', label: 'Amount each salary', type: 'money', value: g.mode === 'fixed' ? E.fixedMonthly(g, E.currentKey) : g.monthly, big: true },
+    { name: 'startPeriod', label: 'Start saving from', type: 'select', options: opts, value: g.startPeriod },
+    { name: 'opening', label: 'Already saved for it', type: 'money', value: g.opening || 0, live: v => {
+      const t = v.mode === 'target'; ['target', 'due', 'repeat'].forEach(n => show(n, t)); show('monthly', !t);
+      if (t && v.target > 0 && v.due) { let n = 0; for (let q = v.startPeriod; E.period(q).start <= v.due && n < 400; q = addMonths(q, 1)) n++; hint('due', n ? `That's <b>${fmt(Math.max(0, v.target - (v.opening || 0)) / n)}</b> from each of the next ${n} salaries.` : 'This date is before the first salary.'); } else hint('due', '');
+    } }],
     onSave: async v => {
-      if (v.mode === 'target' && (!(v.target > 0) || !v.due)) { toast('Enter the total and the due date'); return false; }
-      if (v.mode === 'fixed' && !(v.monthly >= 0)) { toast('Enter the amount each salary'); return false; }
-      const x = { kind: 'goal', name: v.name.trim(), mode: v.mode, startPeriod: v.startPeriod, opening: v.opening || 0, order: g.order ?? E.goals().length };
-      if (v.mode === 'target') Object.assign(x, { target: v.target, due: v.due, repeat: v.repeat, autoCash: v.autoCash });
-      else { const nk = E.today >= E.period(E.currentKey).start ? addMonths(E.currentKey, 1) : E.currentKey;
+      if (need(v.name.trim(), 'Give it a name')) return false;
+      if (v.mode === 'target' && need(v.target > 0 && v.due, 'Enter the total and the date')) return false;
+      if (v.mode === 'fixed' && need(v.monthly >= 0, 'Enter the amount each salary')) return false;
+      const x = { kind: 'goal', name: v.name.trim(), mode: v.mode, startPeriod: v.startPeriod, opening: v.opening || 0, order: g.order ?? E.goals().length, note: g.note || '' };
+      if (v.mode === 'target') Object.assign(x, { target: v.target, due: v.due, repeat: v.repeat, autoCash: true });
+      else { const nk = nextKeyAfterSalary();
         if (id && g.mode === 'fixed' && v.monthly !== E.fixedMonthly(g, E.currentKey) && nk > g.startPeriod) { x.monthly = g.monthly; x.monthlyHist = (g.monthlyHist || []).filter(h => h.from !== nk).concat({ from: nk, amount: v.monthly }); }
         else { x.monthly = v.monthly; x.monthlyHist = g.monthlyHist || []; } }
-      id ? await api.update(id, x) : await api.add(x); toast('Goal saved');
-    },
-    onDelete: id ? () => confirmDel('this goal', () => api.remove(id)) : null
-  });
+      id ? await api.update(id, x) : await api.add(x); toast('Saved ✓');
+    }, onDelete: id ? () => askDel('this savings pot', () => api.remove(id)) : null });
 }
 function goalOutForm(id, o = {}) {
   const g = E.goals().find(x => x.id === (o.goal || id));
-  openForm({
-    title: 'Take money out · ' + g.name,
-    fields: [{ name: 'date', label: 'Date', type: 'date', value: o.date || E.today, req: true }, { name: 'amount', label: 'Amount (BD)', type: 'money', value: o.amount, hint: `Saved now: ${fmt(E.goalSim(g, E.today).balance)}` }, { name: 'note', label: 'What for', value: o.note || '' }],
-    extra: '<div class="hint">To pay the iPhone or another liability from savings, record it on the Liabilities page instead — it is taken out here automatically.</div>',
-    onSave: async v => { if (!(v.amount > 0)) { toast('Enter an amount'); return false; } const x = { kind: 'goalOut', goal: g.id, date: v.date, amount: v.amount, note: v.note.trim() }; o.id ? await api.update(o.id, x) : await api.add(x); toast('Saved'); },
-    onDelete: o.id ? () => confirmDel('this withdrawal', () => api.remove(o.id)) : null
-  });
+  form({ title: 'Take money out', color: 'c-save', lead: `From ${esc(g.name)} (has ${fmt(E.goalSim(g, E.today).balance)})`, fields: [
+    { name: 'amount', label: 'Amount', type: 'money', value: o.amount, big: true }, { name: 'note', label: 'What for', value: o.note || '' }, { name: 'date', label: 'Date', type: 'date', value: o.date || E.today }],
+    onSave: async v => { if (need(v.amount > 0, 'Enter the amount')) return false; const x = { kind: 'goalOut', goal: g.id, date: v.date || E.today, amount: v.amount, note: v.note.trim() }; o.id ? await api.update(o.id, x) : await api.add(x); toast('Saved ✓'); },
+    onDelete: o.id ? () => askDel('this withdrawal', () => api.remove(o.id)) : null });
 }
 
-// ---------- Settings ----------
+// ---------- SETTINGS ----------
+const saveSettings = p => api.setConfig('settings', { ...st.settings, ...p });
 function pgSettings() {
   const S = st.settings, hd = [...(S.hangoutDays || [])].sort((a, b) => a.from < b.from ? -1 : 1);
-  return `<div class="card"><div class="lbl">Account</div><div class="k"><span>Signed in as</span><span>${esc(st.user?.email || '')}</span></div><button class="btn sec sm" data-act="signout">Sign out</button></div>
-   <div class="card"><div class="lbl">Bayan's access (Hangouts only)</div><div class="sub">People listed here can only see the Hangouts page.</div>
-    ${(st.access?.viewers || []).map(v => `<div class="row"><div class="t">${esc(v)}</div><button class="btn danger sm" data-act="rmViewer" data-v="${esc(v)}">Remove</button></div>`).join('')}
-    <div class="btns"><button class="btn sec sm" data-act="addViewer">+ Add Google email</button></div></div>
-   <div class="card"><div class="lbl">Pay days</div><div class="k"><span>Salary</span><span>${S.salaryDay}th</span></div><div class="k"><span>Subsidy</span><span>${S.subsidyDay}th</span></div>
-    <div class="sub">If it falls on a Friday or Saturday it moves to the Thursday before.</div><button class="btn sec sm" data-act="editPaydays">Change</button></div>
-   <div class="card"><div class="lbl">Hangout day</div>${hd.map(h => `<div class="k"><span>From ${niceDateY(h.from)}</span><b>${WEEKDAYS[h.wd]}</b></div>`).join('')}
-    <div class="btns"><button class="btn sec sm" data-act="editHangDay">Change hangout day</button></div></div>
-   <div class="card"><div class="lbl">Daily tracking</div><div class="k"><span>Tracking started</span><span>${niceDateY(S.trackStart)}</span></div></div>
-   <div class="card"><div class="lbl">Credit card</div><div class="k"><span>Credit limit</span><span class="num">${S.card?.limit ? fmt(S.card.limit) : 'Not set'}</span></div><div class="k"><span>Payment due day</span><span>${S.card?.dueDay || 'Not set'}</span></div>
-    <div class="k"><span>Categories</span><span style="text-align:right">${E.cats().map(c => esc(c.name) + (+c.cap ? ` (${fmt(c.cap)})` : '')).join(', ')}</span></div>
-    <div class="btns"><button class="btn sec sm" data-act="editCard">Edit card</button><button class="btn sec sm" data-act="editCats">Categories & limits</button></div></div>
-   <div class="card"><div class="lbl">Data</div><div class="btns"><button class="btn sec sm" data-act="export">Download backup (JSON)</button></div>
-    <div class="sub">${st.items.length} records stored.</div></div>
-   <div class="sub center">My Money · ${DEMO ? 'demo mode (data saved in this browser only)' : 'synced with Firebase'}</div>`;
+  const it = (a, ic, t, s) => `<div class="item tap" data-a="${a}"><div class="ic">${ic}</div><div class="tx"><div class="t1">${t}</div><div class="t2">${s}</div></div><span class="chev">›</span></div>`;
+  return { title: 'Settings', back: true, html: `
+   <div class="sec"><h2>Sharing</h2></div><div class="list">${(st.access?.viewers || []).map(v => `<div class="item"><div class="ic bg-out">🌙</div><div class="tx"><div class="t1">${esc(v)}</div><div class="t2">Can see Outings only</div></div><button class="btn danger" style="width:auto;padding:8px 12px;font-size:14px" data-a="rmViewer" data-v="${esc(v)}">Remove</button></div>`).join('')}
+    ${it('addViewer', '➕', 'Share Outings with Bayan', 'She signs in with this Google email')}</div>
+   <div class="sec"><h2>Money</h2></div><div class="list">
+    ${it('editPaydays', '💼', 'Pay days', `Salary ${S.salaryDay}th · Subsidy ${S.subsidyDay}th (Fri/Sat → Thursday before)`)}
+    ${it('editHangDay', '🌙', 'Outing day', `${WEEKDAYS[E.hangWd(E.today)]}${hd.length > 1 ? ` since ${niceDateY(hd[hd.length - 1].from)}` : ''}`)}
+    ${it('editCard', '💳', 'Credit card', `Limit ${S.card?.limit ? fmt(S.card.limit) : 'not set'} · due on the ${S.card?.dueDay || '–'}`)}
+    ${it('editCats', '🏷️', 'Card categories', E.cats().map(c => c.name).join(', '))}</div>
+   <div class="sec"><h2>Account</h2></div><div class="list">${it('export', '⬇️', 'Download a backup', `${st.items.length} records`)}${it('signout', '⎋', 'Sign out', esc(st.user?.email || ''))}</div>` };
 }
-const saveSettings = p => api.setConfig('settings', { ...st.settings, ...p });
 function catsForm() {
-  const cats = E.cats().map(c => ({ ...c })); const used = new Set(E.K('cardExp').map(e => e.cat).concat(E.K('cardPay').map(p => p.cat)));
-  const html = () => cats.map((c, i) => `<div class="linegrid"><input data-ci="${i}" data-f="name" value="${esc(c.name)}" ${used.has(c.name) ? 'readonly' : ''}><input data-ci="${i}" data-f="cap" type="number" step="0.001" placeholder="no limit" value="${c.cap ?? ''}">${used.has(c.name) ? '<span></span>' : `<button type="button" class="x" data-act="rmCat" data-i="${i}">✕</button>`}</div>`).join('');
-  openForm({
-    title: 'Card categories & monthly limits',
-    fields: [{ type: 'html', html: `<div class="hint">Leave the limit empty for no limit. Categories already used can't be renamed or removed.</div><div id="cats">${html()}</div><button type="button" class="btn sec sm" data-act="addCat">+ Add category</button>` }],
-    onSave: async () => { sync(); if (cats.some(c => !c.name.trim())) { toast('Every category needs a name'); return false; } await saveSettings({ card: { ...st.settings.card, categories: cats.map(c => ({ name: c.name.trim(), cap: c.cap === '' || c.cap == null ? null : +c.cap })) } }); toast('Saved'); }
-  });
+  const cats = E.cats().map(c => ({ ...c })), used = new Set(E.K('cardExp').map(e => e.cat).concat(E.K('cardPay').map(p => p.cat)));
+  const html = () => cats.map((c, i) => `<div class="fld" style="display:flex;gap:10px;align-items:center"><input data-ci="${i}" data-f="name" value="${esc(c.name)}" placeholder="Name" ${used.has(c.name) ? 'readonly' : ''} style="flex:1"><input data-ci="${i}" data-f="cap" inputmode="decimal" placeholder="No limit" value="${c.cap ?? ''}" style="width:96px;text-align:right">${used.has(c.name) ? '' : `<button type="button" class="chk" style="border-color:var(--neg);color:var(--neg)" data-a="rmCat" data-i="${i}">✕</button>`}</div>`).join('');
+  form({ title: 'Card categories', lead: 'Monthly limit is optional. Categories already used can\'t be renamed.', fields: [{ type: 'html', html: `<div id="cats">${html()}</div><button type="button" class="btn soft" data-a="addCat">＋ Add category</button>` }],
+    onSave: async () => { sync(); if (need(cats.every(c => c.name.trim()), 'Every category needs a name')) return false; await saveSettings({ card: { ...st.settings.card, categories: cats.map(c => ({ name: c.name.trim(), cap: c.cap === '' || c.cap == null ? null : +c.cap })) } }); toast('Saved ✓'); } });
   const sync = () => document.querySelectorAll('[data-ci]').forEach(el => { cats[+el.dataset.ci][el.dataset.f] = el.value; });
-  $('#dlgBody').onclick = e => { const a = e.target.closest('[data-act]')?.dataset.act; if (a === 'addCat') { sync(); cats.push({ name: '', cap: null }); $('#cats').innerHTML = html(); } if (a === 'rmCat') { sync(); cats.splice(+e.target.dataset.i, 1); $('#cats').innerHTML = html(); } };
+  $('#sheet').onclick = e => { const a = e.target.closest('[data-a]')?.dataset.a; if (a === 'addCat') { sync(); cats.push({ name: '', cap: null }); $('#cats').innerHTML = html(); } if (a === 'rmCat') { sync(); cats.splice(+e.target.closest('[data-i]').dataset.i, 1); $('#cats').innerHTML = html(); } };
 }
 
-// ======================= EVENTS =======================
+// ---------- ADD (+) ----------
+function addSheet() {
+  const p = (a, ic, bg, t, s) => `<button class="pick" data-a="${a}"><div class="ic ${bg}">${ic}</div><b>${t}</b><span>${s}</span></button>`;
+  sheet(`<h3>Add</h3><p class="lead">What happened?</p><div class="picker">
+   ${p('addDaily', '☕️', 'bg-daily', 'Daily spending', 'Coffee, lunch, bits')}${p('addOut', '🌙', 'bg-out', 'Outing', 'With Bayan')}
+   ${p('addCardExp', '💳', 'bg-card', 'Card purchase', 'Bought on the card')}${p('addCardPay', '✅', 'bg-card', 'Paid the card', 'Clear a category')}
+   ${p('addIphone', '📱', 'bg-debt', 'iPhone payment', 'Pay off the phone')}${p('addRepay', '🤝', 'bg-daily', 'Got money back', 'Someone paid me')}</div>
+   <button class="btn soft" data-a="close">Cancel</button>`);
+}
+
+// ============ EVENTS ============
 document.addEventListener('click', async e => {
-  const t = e.target.closest('[data-act]'); if (!t) return;
-  const a = t.dataset.act, d = t.dataset;
-  const byId = id => st.items.find(x => x.id === id);
+  const t = e.target.closest('[data-a]'); if (!t) return;
+  const a = t.dataset.a, d = t.dataset, byId = id => st.items.find(x => x.id === id);
   switch (a) {
     case 'signin': return signIn();
     case 'signout': return api.signOut();
@@ -559,49 +595,56 @@ document.addEventListener('click', async e => {
       const items = a === 'seed' ? (await import('./seed.js')).SEED_ITEMS : [];
       if (st.items.length) await api.wipe();
       await api.batchAdd([...items, ...SEED_GOALS]); await api.setConfig('plans', SEED_PLANS); await api.setConfig('settings', SEED_SETTINGS);
-      return toast('Setup loaded');
+      return toast('All set ✓');
     }
-    case 'go': ui.page = d.p; localStorage.setItem('mm-page', d.p); scrollTo(0, 0); return render();
-    case 'per': { const cur = selKey(d.page); ui.sel[d.page] = addMonths(cur, +d.d); return render(); }
-    case 'close': return $('#dlg').close();
-    case 'del': return formCtx?.onDelete?.();
-    case 'chk': return api.setCheck(d.k, t.checked);
-    case 'editPlan': return editPlan();
+    case 'go': if (d.v) ui.budgetView = d.v; return go(d.p);
+    case 'close': return closeSheet();
+    case 'del': return fx?.onDelete?.();
+    case 'add': return addSheet();
+    case 'bper': ui.budgetKey = addMonths(ui.budgetKey || E.currentKey, +d.d); return render();
+    case 'dper': ui.dailyKey = addMonths(ui.dailyKey || E.currentKey, +d.d); return render();
+    case 'bview': ui.budgetView = d.v; return render();
+    case 'cview': ui.cardView = d.v; return render();
+    case 'dtable': ui.dailyTable = !ui.dailyTable; return render();
+    case 'chk': { const k = d.k; return api.setCheck(k, !st.checks[k]); }
+    case 'editIncome': return editIncome();
+    case 'editLine': return editLine(d.id);
+    case 'addLine': return addLine(d.g);
     case 'addDaily': return dailyForm();
     case 'addDailyOn': return dailyForm({ date: d.d });
     case 'addRepay': return repayForm();
     case 'repayP': return repayForm({}, d.n);
     case 'person': return personSheet(d.n);
-    case 'dayEntries': return dayEntries(d.d);
-    case 'addHang': return hangForm();
+    case 'day': return daySheet(d.d);
+    case 'addOut': return outForm();
     case 'addCardExp': return cardExpForm();
     case 'addCardPay': return cardPayForm();
+    case 'addIphone': return liabPayForm(E.liabs().find(l => l.onCard)?.id || E.liabs()[0].id);
     case 'cardAll': ui.cardAll = true; return render();
     case 'addLiabPay': return liabPayForm(d.l);
     case 'editLiab': return liabForm(d.l);
+    case 'goal': return goalSheet(d.id);
     case 'goalForm': return goalForm(d.id);
-    case 'goalSheet': return goalSheet(d.id);
     case 'goalOut': return goalOutForm(d.id);
-    case 'editItem': {
+    case 'edit': {
       const it = byId(d.id); if (!it) return;
-      const f = { daily: dailyForm, repay: repayForm, hangout: hangForm, cardExp: cardExpForm, cardPay: cardPayForm, liabPay: x => liabPayForm(x.liab, x), goalOut: x => goalOutForm(x.goal, x) }[it.kind];
+      const f = { daily: dailyForm, repay: repayForm, hangout: outForm, cardExp: cardExpForm, cardPay: cardPayForm, liabPay: x => liabPayForm(x.liab, x), goalOut: x => goalOutForm(x.goal, x) }[it.kind];
       return f && f(it);
     }
-    case 'addViewer': return openForm({ title: 'Share Hangouts with', fields: [{ name: 'email', label: "Bayan's Google email", type: 'email', req: true }], onSave: async v => { const vs = [...new Set([...(st.access.viewers || []), v.email.trim().toLowerCase()])]; await api.setAccess({ ...st.access, viewers: vs }); lastShared = ''; toast('Shared'); } });
+    case 'addViewer': return form({ title: 'Share Outings', lead: 'Bayan will only see the Outings page.', fields: [{ name: 'email', label: "Bayan's Google email", type: 'email' }], onSave: async v => { if (need(/@/.test(v.email), 'Enter an email')) return false; await api.setAccess({ ...st.access, viewers: [...new Set([...(st.access.viewers || []), v.email.trim().toLowerCase()])] }); lastShared = ''; toast('Shared ✓'); } });
     case 'rmViewer': if (confirm(`Stop sharing with ${d.v}?`)) await api.setAccess({ ...st.access, viewers: st.access.viewers.filter(x => x !== d.v) }); return;
-    case 'editPaydays': return openForm({ title: 'Pay days', fields: [{ name: 'salaryDay', label: 'Salary day of month', type: 'number', value: st.settings.salaryDay }, { name: 'subsidyDay', label: 'Subsidy day of month', type: 'number', value: st.settings.subsidyDay }], onSave: v => saveSettings({ salaryDay: +v.salaryDay, subsidyDay: +v.subsidyDay }) });
-    case 'editHangDay': return openForm({ title: 'Change hangout day', fields: [{ name: 'wd', label: 'Hangout day', type: 'select', options: WEEKDAYS.map((w, i) => [i, w]), value: E.hangWd(E.today) }, { name: 'from', label: 'Starting from', type: 'date', value: E.today, req: true, hint: 'Earlier days keep the old hangout day.' }], onSave: v => saveSettings({ hangoutDays: (st.settings.hangoutDays || []).filter(h => h.from !== v.from).concat({ from: v.from, wd: +v.wd }) }) });
-    case 'editCard': return openForm({ title: 'Credit card', fields: [{ name: 'limit', label: 'Credit limit (BD)', type: 'money', value: st.settings.card?.limit, req: false }, { name: 'dueDay', label: 'Payment due day (1–31)', type: 'number', value: st.settings.card?.dueDay }], onSave: v => saveSettings({ card: { ...st.settings.card, limit: v.limit, dueDay: +v.dueDay || null } }) });
+    case 'editPaydays': return form({ title: 'Pay days', lead: 'If the day is a Friday or Saturday, the money comes the Thursday before.', fields: [{ name: 'salaryDay', label: 'Salary day of the month', type: 'number', value: st.settings.salaryDay }, { name: 'subsidyDay', label: 'Subsidy day of the month', type: 'number', value: st.settings.subsidyDay }], onSave: v => saveSettings({ salaryDay: +v.salaryDay, subsidyDay: +v.subsidyDay }) });
+    case 'editHangDay': return form({ title: 'Outing day', lead: 'The day that gets the outings money.', fields: [{ name: 'wd', label: 'Day', type: 'select', options: WEEKDAYS.map((w, i) => [i, w]), value: E.hangWd(E.today) }, { name: 'from', label: 'Starting from', type: 'date', value: E.today, hint: 'Earlier weeks keep the old day.' }], onSave: v => saveSettings({ hangoutDays: (st.settings.hangoutDays || []).filter(h => h.from !== v.from).concat({ from: v.from || E.today, wd: +v.wd }) }) });
+    case 'editCard': return form({ title: 'Credit card', fields: [{ name: 'limit', label: 'Credit limit', type: 'money', value: st.settings.card?.limit }, { name: 'dueDay', label: 'Payment due day (1–31)', type: 'number', value: st.settings.card?.dueDay }], onSave: v => saveSettings({ card: { ...st.settings.card, limit: v.limit, dueDay: +v.dueDay || null } }) });
     case 'editCats': return catsForm();
-    case 'export': { const blob = new Blob([JSON.stringify({ exported: new Date().toISOString(), settings: st.settings, plans: st.plans, checks: st.checks, items: st.items }, null, 1)], { type: 'application/json' }); const u = URL.createObjectURL(blob); const l = document.createElement('a'); l.href = u; l.download = `my-money-backup-${E.today}.json`; l.click(); return; }
+    case 'export': { const b = new Blob([JSON.stringify({ exported: new Date().toISOString(), settings: st.settings, plans: st.plans, checks: st.checks, items: st.items }, null, 1)], { type: 'application/json' }); const l = document.createElement('a'); l.href = URL.createObjectURL(b); l.download = `my-money-backup-${E.today}.json`; l.click(); return; }
   }
 });
 document.addEventListener('change', e => {
-  const t = e.target, a = t.dataset?.act;
-  if (a === 'perSel') { ui.sel[t.dataset.page] = t.value; render(); }
-  if (a === 'cardMonth') { ui.cardMonth = t.value; render(); }
-  if (a === 'projMonth') { ui.projMonth = t.value; render(); }
+  const a = e.target.dataset?.a;
+  if (a === 'cardMonth') { ui.cardMonth = e.target.value; render(); }
+  if (a === 'projMonth') { ui.projMonth = e.target.value; render(); }
 });
-$('#dlg').addEventListener('click', e => { if (e.target.id === 'dlg') $('#dlg').close(); });
+$('#dlg').addEventListener('click', e => { if (e.target.id === 'dlg') closeSheet(); });
 
-(DEMO ? initDemo() : initFirebase()).catch(e => { $('#app').innerHTML = `<div class="login"><div class="banner bad">Could not start: ${esc(e.message)}</div></div>`; });
+(DEMO ? initDemo() : initFirebase()).catch(e => { $('#app').innerHTML = `<div class="splash"><div class="note bad">Could not start: ${esc(e.message)}</div></div>`; });

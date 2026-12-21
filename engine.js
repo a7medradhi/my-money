@@ -48,6 +48,7 @@ export function makeEngine(state) {
   // ---------- Hangout days ----------
   const hangWd = d => { let w = 4; for (const h of [...(S.hangoutDays || [])].sort((a, b) => a.from < b.from ? -1 : 1)) if (h.from <= d) w = h.wd; return w; };
   const isHang = d => wd(d) === hangWd(d);
+  const isHangSplit = d => isHang(d) && d >= (S.hangSplitFrom || '0000-00-00');
   const dailyLine = key => (planFor(key)?.lines || []).find(l => l.type === 'daily');
   const periodSplit = key => memo('sp' + key, () => {
     const p = period(key), plan = planFor(key);
@@ -57,12 +58,17 @@ export function makeEngine(state) {
     const share = h ? (alloc - rate * (n - h)) / h : 0;
     return { rate, alloc, share, hangDays: h, normalDays: n - h, days, dailyTotal: rate * (n - h), hangTotal: share * h };
   });
-  const budgetOn = d => { const s = periodSplit(periodKeyFor(d)); return isHang(d) ? { daily: 0, hangout: s.share } : { daily: s.rate, hangout: 0 }; };
+  const splitFrom = S.hangSplitFrom || '0000-00-00';
+  const budgetOn = d => { const s = periodSplit(periodKeyFor(d)); if (!isHang(d)) return { daily: s.rate, hangout: 0 }; return d < splitFrom ? { daily: s.share, hangout: 0 } : { daily: 0, hangout: s.share }; };
   const accrued = (to, which) => memo(`acc${which}${to}`, () => { let t = 0; for (let d = S.trackStart; d <= to; d = addDays(d, 1)) t += budgetOn(d)[which]; return t; });
 
   // ---------- Daily ----------
   const dailyExp = K('daily'), repays = K('repay'), hangExp = K('hangout');
   const dailyBal = (to = today) => (+S.dailyOpening || 0) + accrued(to, 'daily') - sumBy(dailyExp.filter(e => e.date <= to), e => e.amount) + sumBy(repays.filter(e => e.date <= to), e => e.amount);
+  const curEnd = () => period(currentKey).end;
+  const spentDaily = (from, to) => sumBy(dailyExp.filter(e => e.date >= from && e.date <= to), e => e.amount);
+  const dailyLeft = () => (+S.dailyOpening || 0) + accrued(curEnd(), 'daily') - sumBy(dailyExp, e => e.amount) + sumBy(repays, e => e.amount);
+  const dailyDaysLeft = () => { let n = 0; for (let d = today; d <= curEnd(); d = addDays(d, 1)) if (!isHangSplit(d)) n++; return n; };
   const owedPeople = () => {
     const m = {};
     for (const e of dailyExp) if (e.owedBy && +e.owedAmt) { const k = e.owedBy.trim(); m[k] = m[k] || { name: k, owed: 0, repaid: 0, entries: [], repays: [] }; m[k].owed += +e.owedAmt; m[k].entries.push(e); }
@@ -75,14 +81,15 @@ export function makeEngine(state) {
     return s.days.filter(d => d >= S.trackStart).map(d => {
       const b = budgetOn(d).daily, ex = dailyExp.filter(e => e.date === d), act = sumBy(ex, e => e.amount);
       const past = d <= today || ex.length > 0;
-      return { date: d, hang: isHang(d), budget: b, actual: act, entries: ex, diff: past ? b - act : null, bal: past ? dailyBal(d) : null };
+      return { date: d, hang: isHangSplit(d), budget: b, actual: act, entries: ex, diff: past ? b - act : null, bal: past ? dailyBal(d) : null };
     });
   };
 
   // ---------- Hangouts ----------
   const hangBal = (to = today) => (+S.hangOpening || 0) + accrued(to, 'hangout') - sumBy(hangExp.filter(e => e.date <= to), e => e.amount);
-  const nextHangDay = (from = today) => { for (let d = from, i = 0; i < 14; d = addDays(d, 1), i++) if (isHang(d)) return d; return null; };
-  const hangDaysOf = key => periodSplit(key).days.filter(isHang).filter(d => d >= S.trackStart).map(d => {
+  const hangLeft = () => (+S.hangOpening || 0) + accrued(curEnd(), 'hangout') - sumBy(hangExp, e => e.amount);
+  const nextHangDay = (from = today) => { for (let d = from, i = 0; i < 400; d = addDays(d, 1), i++) if (isHangSplit(d)) return d; return null; };
+  const hangDaysOf = key => periodSplit(key).days.filter(isHangSplit).filter(d => d >= S.trackStart).map(d => {
     const spent = sumBy(hangExp.filter(e => e.date === d), e => e.amount);
     return { date: d, share: periodSplit(key).share, spent, bal: d <= today ? hangBal(d) : null };
   });
@@ -205,8 +212,8 @@ export function makeEngine(state) {
   const sharedHangouts = () => {
     const k = currentKey, nd = nextHangDay(today);
     const recent = [...hangExp].sort((a, b) => a.date < b.date ? 1 : -1).slice(0, 30).map(e => ({ date: e.date, amount: r3(e.amount), note: e.note || '' }));
-    return { balance: r3(hangBal()), nextDay: nd, nextShare: nd ? r3(periodSplit(periodKeyFor(nd)).share) : 0, weekday: WEEKDAYS[hangWd(today)], period: period(k).label, periodEnd: period(k).end, upcoming: hangDaysOf(k).filter(d => d.date >= today).map(d => ({ date: d.date, share: r3(d.share) })), recent };
+    const pd = hangDaysOf(k); return { balance: r3(hangLeft()), periodTotal: r3(pd.reduce((a, d) => a + d.share, 0)), periodDays: pd.length, spentPeriod: r3(sumBy(hangExp.filter(e => e.date >= period(k).start && e.date <= period(k).end), e => e.amount)), nextDay: nd, nextShare: nd ? r3(periodSplit(periodKeyFor(nd)).share) : 0, weekday: WEEKDAYS[hangWd(today)], period: period(k).label, periodEnd: period(k).end, upcoming: hangDaysOf(k).filter(d => d.date >= today).map(d => ({ date: d.date, share: r3(d.share) })), recent };
   };
 
-  return { S, today, items, period, periodKeyFor, currentKey, firstKey, planFor, versions, isHang, hangWd, periodSplit, budgetOn, dailyBal, owedPeople, owedTotal, dailyRows, hangBal, nextHangDay, hangDaysOf, liabs, liabStatus, liabPays, autoSchedule, goals, goalSim, goalOuts, goalContribFor, fixedMonthly, linesFor, cats, catOwing, cardSummary, cardMonth, sharedHangouts, K };
+  return { S, today, items, curEnd, dailyLeft, dailyDaysLeft, spentDaily, hangLeft, isHangSplit, period, periodKeyFor, currentKey, firstKey, planFor, versions, isHang, hangWd, periodSplit, budgetOn, dailyBal, owedPeople, owedTotal, dailyRows, hangBal, nextHangDay, hangDaysOf, liabs, liabStatus, liabPays, autoSchedule, goals, goalSim, goalOuts, goalContribFor, fixedMonthly, linesFor, cats, catOwing, cardSummary, cardMonth, sharedHangouts, K };
 }

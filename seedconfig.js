@@ -1,7 +1,8 @@
 // Starting configuration taken from Monthly_Budget_Tracker.xlsx and Credit_Card_Tracker.xlsx
 export const SEED_SETTINGS = {
   salaryDay: 25, subsidyDay: 15, firstPeriod: '2026-10', trackStart: '2026-11-25',
-  dailyOpening: 0, hangOpening: 0,
+  dailyOpening: 0, hangOpening: 0, schema: 2,
+  hangSplitFrom: '2026-12-24', // hangouts tracked separately from the Dec 2026 salary
   hangoutDays: [{ from: '2026-11-25', wd: 5 }, { from: '2026-12-10', wd: 4 }],
   card: {
     limit: 500, dueDay: 30,
