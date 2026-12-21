@@ -84,14 +84,26 @@ async function signIn() {
 // One-time fix: hangouts are tracked on their own from the Dec 2026 salary. Before that, all spending sat in daily (as in the Excel).
 let migrating = false;
 async function migrate() {
-  if (migrating || !st.settings || st.settings.schema >= 2) return; migrating = true;
-  const split = '2026-12-24';
-  const ups = st.items.filter(i => i.kind === 'hangout' && i.date < split).map(i => [i.id, { kind: 'daily' }]);
-  if (ups.length) { if (api.batchUpdate) await api.batchUpdate(ups); else for (const [id, p] of ups) await api.update(id, p); }
-  await api.setConfig('settings', { ...st.settings, schema: 2, hangSplitFrom: split });
-  migrating = false;
+  if (migrating || !st.settings || st.settings.schema >= 3) return; migrating = true;
+  try {
+    let S = { ...st.settings };
+    if (!(S.schema >= 2)) { // hangouts tracked on their own from the Dec 2026 salary
+      const split = '2026-12-24';
+      const ups = st.items.filter(i => i.kind === 'hangout' && i.date < split).map(i => [i.id, { kind: 'daily' }]);
+      if (ups.length) { if (api.batchUpdate) await api.batchUpdate(ups); else for (const [id, p] of ups) await api.update(id, p); }
+      S = { ...S, schema: 2, hangSplitFrom: split };
+    }
+    // Emergencies is a normal budget again, not a savings pot
+    for (const g of st.items.filter(i => i.kind === 'goal' && /^emergency fund$/i.test(i.name))) {
+      for (const p of st.items.filter(i => i.kind === 'liabPay' && i.fromGoal === g.id)) await api.update(p.id, { fromGoal: undefined });
+      await api.remove(g.id);
+    }
+    const vs = clone(st.plans?.versions || []);
+    vs.forEach(v => { if (!v.lines.some(l => l.id === 'emerg')) v.lines.splice(v.lines.findIndex(l => l.id === 'card') + 1 || v.lines.length, 0, { id: 'emerg', name: 'Emergencies', group: 'Savings & debts', amount: 30, type: 'normal', subsidyFixed: 30 }); });
+    await api.setConfig('plans', { versions: vs });
+    await api.setConfig('settings', { ...S, schema: 3 });
+  } finally { migrating = false; }
 }
-
 // ============ HELPERS ============
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -113,7 +125,10 @@ const daysWord = n => n === 0 ? 'today' : n === 1 ? 'tomorrow' : `in ${n} days`;
 
 // ============ SHEETS (bottom sheet forms) ============
 let fx = null;
-function sheet(html) { $('#sheet').innerHTML = `<div class="grab"></div>${html}`; $('#sheet').onclick = null; $('#sheet').oninput = null; if (!$('#dlg').open) $('#dlg').showModal(); }
+let lockY = 0;
+const lock = () => { lockY = scrollY; Object.assign(document.body.style, { position: 'fixed', top: `-${lockY}px`, left: '0', right: '0', overflow: 'hidden' }); };
+const unlock = () => { Object.assign(document.body.style, { position: '', top: '', left: '', right: '', overflow: '' }); scrollTo(0, lockY); };
+function sheet(html) { $('#sheet').innerHTML = `<div class="grab"></div>${html}`; $('#sheet').scrollTop = 0; $('#sheet').onclick = null; $('#sheet').oninput = null; if (!$('#dlg').open) { lock(); $('#dlg').showModal(); } }
 const closeSheet = () => $('#dlg').open && $('#dlg').close();
 function form({ title, lead = '', fields, onSave, onDelete, saveLabel = 'Save', color = '' }) {
   fx = { fields, onSave, onDelete };
@@ -160,7 +175,7 @@ function render() {
   if (st.role === 'none') { app.innerHTML = `<div class="splash"><div class="logo">BD</div><h2 style="margin:0">No access</h2><p><b>${esc(st.user.email)}</b> hasn't been given access.</p><button class="btn soft" style="max-width:320px" data-a="signout">Sign out</button></div>`; return; }
   if (st.role === 'viewer') return renderViewer();
   if (!st.settings || !st.plans) { app.innerHTML = `<div class="splash"><div class="logo">BD</div><h2 style="margin:0">Let's set you up</h2><p>Bring in your budget plan and everything from your two Excel trackers.</p><button class="btn" style="max-width:320px" data-a="seed">Load my setup and history</button><button class="btn soft" style="max-width:320px" data-a="seedEmpty">Setup only, no history</button></div>`; return; }
-  if (!(st.settings.schema >= 2)) { migrate(); }
+  if (!(st.settings.schema >= 3)) { migrate(); }
   E = makeEngine({ settings: st.settings, plans: st.plans, items: st.items });
   const pages = { home: pgHome, budget: pgBudget, daily: pgDaily, out: pgOut, more: pgMore, card: pgCard, debts: pgDebts, save: pgSave, settings: pgSettings };
   const pg = (pages[ui.page] || pgHome)();
@@ -464,7 +479,7 @@ function pgDebts() {
 }
 function liabPayForm(id, p = {}) {
   const L = E.liabs().find(l => l.id === (p.liab || id)), gs = E.goals();
-  const def = p.id ? (p.fromGoal || '') : (L.onCard ? (gs.find(g => /emergency/i.test(g.name))?.id || '') : '');
+  const def = p.id ? (p.fromGoal || '') : '';
   form({ title: shortName(L), color: L.onCard ? 'c-card' : 'c-debt', lead: p.id ? 'Edit payment' : 'Record a payment', fields: [
     { name: 'amount', label: 'Amount paid', type: 'money', value: p.amount, big: true },
     { name: 'fromGoal', label: 'Paid from', type: 'select', options: [['', 'My normal money'], ...gs.map(g => [g.id, `🐷 ${g.name} (has ${fmt(E.goalSim(g, E.today).balance)})`])], value: def, hint: 'If you pick a savings pot, the amount comes out of it.' },
@@ -646,5 +661,6 @@ document.addEventListener('change', e => {
   if (a === 'projMonth') { ui.projMonth = e.target.value; render(); }
 });
 $('#dlg').addEventListener('click', e => { if (e.target.id === 'dlg') closeSheet(); });
+$('#dlg').addEventListener('close', unlock);
 
 (DEMO ? initDemo() : initFirebase()).catch(e => { $('#app').innerHTML = `<div class="splash"><div class="note bad">Could not start: ${esc(e.message)}</div></div>`; });
