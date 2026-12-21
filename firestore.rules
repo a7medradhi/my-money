@@ -1,0 +1,26 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{db}/documents {
+    function signedIn() { return request.auth != null; }
+    function hasAcc() { return exists(/databases/$(db)/documents/config/access); }
+    function acc() { return get(/databases/$(db)/documents/config/access).data; }
+    function isOwner() { return signedIn() && hasAcc() && acc().owner == request.auth.uid; }
+    function isViewer() { return signedIn() && hasAcc() && request.auth.token.email != null
+                                 && request.auth.token.email.lower() in acc().viewers; }
+
+    // Owner record: the first account to sign in claims the app.
+    match /config/access {
+      allow get: if signedIn() && (resource == null || resource.data.owner == request.auth.uid);
+      allow create: if signedIn() && request.resource.data.owner == request.auth.uid;
+      allow update: if isOwner() && request.resource.data.owner == resource.data.owner;
+      allow delete: if false;
+    }
+    match /config/{d} { allow read, write: if isOwner() && d != 'access'; }
+    match /items/{id} { allow read, write: if isOwner(); }
+    // Bayan sees only the hangouts summary.
+    match /shared/{d} {
+      allow read: if isOwner() || isViewer();
+      allow write: if isOwner();
+    }
+  }
+}

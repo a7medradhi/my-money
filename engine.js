@@ -1,0 +1,212 @@
+// Pure calculation engine — no DOM, no Firebase. All dates are 'YYYY-MM-DD' strings handled in UTC.
+export const r3 = n => Math.round((+n || 0) * 1000) / 1000;
+export const fmt = n => (r3(n)).toLocaleString('en-US', { minimumFractionDigits: 3, maximumFractionDigits: 3 });
+const MS = 86400000;
+export const toD = s => { const [y, m, d] = s.split('-').map(Number); return new Date(Date.UTC(y, m - 1, d)); };
+export const toS = d => d.toISOString().slice(0, 10);
+export const addDays = (s, n) => toS(new Date(toD(s).getTime() + n * MS));
+export const wd = s => toD(s).getUTCDay(); // 0 Sun .. 4 Thu, 5 Fri, 6 Sat
+export const dayDiff = (a, b) => Math.round((toD(b) - toD(a)) / MS);
+export const todayStr = () => { const t = new Date(); return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`; };
+export const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+export const niceDate = s => { const d = toD(s); return `${WEEKDAYS[d.getUTCDay()].slice(0, 3)} ${d.getUTCDate()} ${MON[d.getUTCMonth()]}`; };
+export const niceDateY = s => { const d = toD(s); return `${d.getUTCDate()} ${MON[d.getUTCMonth()]} ${d.getUTCFullYear()}`; };
+export const monthLabel = key => { const [y, m] = key.split('-').map(Number); return `${MON[m - 1]} ${y}`; };
+export const addMonths = (key, n) => { let [y, m] = key.split('-').map(Number); m += n; while (m > 12) { m -= 12; y++; } while (m < 1) { m += 12; y--; } return `${y}-${String(m).padStart(2, '0')}`; };
+const ymd = (y, m, d) => { const last = new Date(Date.UTC(y, m, 0)).getUTCDate(); return `${y}-${String(m).padStart(2, '0')}-${String(Math.min(d, last)).padStart(2, '0')}`; };
+// Bahrain weekend: Friday -> Thursday before, Saturday -> Thursday before
+export const shiftWeekend = s => wd(s) === 5 ? addDays(s, -1) : wd(s) === 6 ? addDays(s, -2) : s;
+const sumBy = (arr, f) => arr.reduce((a, x) => a + (+f(x) || 0), 0);
+
+export function makeEngine(state) {
+  // state: { settings, plans:{versions:[]}, items:[...] , today }
+  const S = state.settings;
+  const today = state.today || todayStr();
+  const items = state.items || [];
+  const K = k => items.filter(i => i.kind === k);
+  const cache = {};
+  const memo = (key, fn) => (key in cache ? cache[key] : (cache[key] = fn()));
+
+  // ---------- Periods ----------
+  const salaryDate = key => { const [y, m] = key.split('-').map(Number); return shiftWeekend(ymd(y, m, S.salaryDay || 25)); };
+  const period = key => memo('p' + key, () => {
+    const start = salaryDate(key), next = addMonths(key, 1);
+    const end = addDays(salaryDate(next), -1);
+    const [ny, nm] = next.split('-').map(Number);
+    const subsidy = shiftWeekend(ymd(ny, nm, S.subsidyDay || 15));
+    return { key, start, end, subsidy, label: `${monthLabel(key)} salary`, days: dayDiff(start, end) + 1 };
+  });
+  const periodKeyFor = d => { const k = d.slice(0, 7); return d >= period(k).start ? k : addMonths(k, -1); };
+  const currentKey = periodKeyFor(today);
+  const firstKey = S.firstPeriod || '2026-10';
+
+  // ---------- Plan ----------
+  const versions = () => [...(state.plans?.versions || [])].sort((a, b) => a.from < b.from ? -1 : 1);
+  const planFor = key => { let p = null; for (const v of versions()) if (v.from <= key) p = v; return p || versions()[0]; };
+
+  // ---------- Hangout days ----------
+  const hangWd = d => { let w = 4; for (const h of [...(S.hangoutDays || [])].sort((a, b) => a.from < b.from ? -1 : 1)) if (h.from <= d) w = h.wd; return w; };
+  const isHang = d => wd(d) === hangWd(d);
+  const dailyLine = key => (planFor(key)?.lines || []).find(l => l.type === 'daily');
+  const periodSplit = key => memo('sp' + key, () => {
+    const p = period(key), plan = planFor(key);
+    const rate = +plan?.dailyRate || 0, alloc = +(dailyLine(key)?.amount) || 0;
+    const days = []; for (let d = p.start; d <= p.end; d = addDays(d, 1)) days.push(d);
+    const h = days.filter(isHang).length, n = days.length;
+    const share = h ? (alloc - rate * (n - h)) / h : 0;
+    return { rate, alloc, share, hangDays: h, normalDays: n - h, days, dailyTotal: rate * (n - h), hangTotal: share * h };
+  });
+  const budgetOn = d => { const s = periodSplit(periodKeyFor(d)); return isHang(d) ? { daily: 0, hangout: s.share } : { daily: s.rate, hangout: 0 }; };
+  const accrued = (to, which) => memo(`acc${which}${to}`, () => { let t = 0; for (let d = S.trackStart; d <= to; d = addDays(d, 1)) t += budgetOn(d)[which]; return t; });
+
+  // ---------- Daily ----------
+  const dailyExp = K('daily'), repays = K('repay'), hangExp = K('hangout');
+  const dailyBal = (to = today) => (+S.dailyOpening || 0) + accrued(to, 'daily') - sumBy(dailyExp.filter(e => e.date <= to), e => e.amount) + sumBy(repays.filter(e => e.date <= to), e => e.amount);
+  const owedPeople = () => {
+    const m = {};
+    for (const e of dailyExp) if (e.owedBy && +e.owedAmt) { const k = e.owedBy.trim(); m[k] = m[k] || { name: k, owed: 0, repaid: 0, entries: [], repays: [] }; m[k].owed += +e.owedAmt; m[k].entries.push(e); }
+    for (const r of repays) { const k = r.person.trim(); m[k] = m[k] || { name: k, owed: 0, repaid: 0, entries: [], repays: [] }; m[k].repaid += +r.amount; m[k].repays.push(r); }
+    return Object.values(m).map(p => ({ ...p, outstanding: r3(p.owed - p.repaid) }));
+  };
+  const owedTotal = () => sumBy(owedPeople(), p => Math.max(0, p.outstanding));
+  const dailyRows = key => {
+    const s = periodSplit(key);
+    return s.days.filter(d => d >= S.trackStart).map(d => {
+      const b = budgetOn(d).daily, ex = dailyExp.filter(e => e.date === d), act = sumBy(ex, e => e.amount);
+      const past = d <= today || ex.length > 0;
+      return { date: d, hang: isHang(d), budget: b, actual: act, entries: ex, diff: past ? b - act : null, bal: past ? dailyBal(d) : null };
+    });
+  };
+
+  // ---------- Hangouts ----------
+  const hangBal = (to = today) => (+S.hangOpening || 0) + accrued(to, 'hangout') - sumBy(hangExp.filter(e => e.date <= to), e => e.amount);
+  const nextHangDay = (from = today) => { for (let d = from, i = 0; i < 14; d = addDays(d, 1), i++) if (isHang(d)) return d; return null; };
+  const hangDaysOf = key => periodSplit(key).days.filter(isHang).filter(d => d >= S.trackStart).map(d => {
+    const spent = sumBy(hangExp.filter(e => e.date === d), e => e.amount);
+    return { date: d, share: periodSplit(key).share, spent, bal: d <= today ? hangBal(d) : null };
+  });
+
+  // ---------- Liabilities ----------
+  const liabs = () => S.liabilities || [];
+  const liabPays = id => K('liabPay').filter(p => p.liab === id).sort((a, b) => a.date < b.date ? -1 : 1);
+  const loanLine = (key, id) => (planFor(key)?.lines || []).find(l => l.type === 'loan' && l.liab === id);
+  // auto schedule: one installment per salary period, marked paid on salary day
+  const autoSchedule = id => memo('as' + id, () => {
+    const L = liabs().find(l => l.id === id); if (!L || !L.auto) return [];
+    const out = []; let autoSoFar = 0; const manual = liabPays(id);
+    for (let k = L.start, i = 0; i < 120; k = addMonths(k, 1), i++) {
+      const p = period(k);
+      let rem = +L.total - autoSoFar - sumBy(manual.filter(m => m.date < p.start), m => m.amount);
+      if (rem <= 0.0005) break;
+      const planned = +(loanLine(k, id)?.amount ?? (L.total / (L.installments || 1)));
+      const amt = Math.min(planned, rem); rem -= amt; autoSoFar += amt;
+      out.push({ key: k, n: out.length + 1, date: p.start, amount: amt, paid: p.start <= today, after: Math.max(0, rem) });
+    }
+    return out;
+  });
+  const liabStatus = id => {
+    const L = liabs().find(l => l.id === id); if (!L) return null;
+    const manual = liabPays(id), sched = autoSchedule(id);
+    const paidAuto = sumBy(sched.filter(s => s.paid), s => s.amount);
+    const paidManual = sumBy(manual.filter(m => m.date <= today), m => m.amount);
+    const paid = paidAuto + paidManual, remaining = Math.max(0, L.total - paid);
+    let payoff = null;
+    if (L.auto) { const last = sched[sched.length - 1]; payoff = last ? period(last.key).label : null; }
+    else if (remaining <= 0.0005) payoff = 'Paid off';
+    else if (manual.length) { const avg = paidManual / new Set(manual.map(m => m.date.slice(0, 7))).size; if (avg > 0) payoff = monthLabel(addMonths(manual[manual.length - 1].date.slice(0, 7), Math.ceil(remaining / avg))); }
+    return { ...L, paid, remaining, pct: L.total ? Math.min(1, paid / L.total) : 0, payoff, sched, manual, avg: manual.length ? paidManual / new Set(manual.map(m => m.date.slice(0, 7))).size : 0 };
+  };
+  const loanAmountFor = (key, id) => { const s = autoSchedule(id).find(x => x.key === key); return s ? s.amount : 0; };
+
+  // ---------- Savings goals ----------
+  const goals = () => K('goal').sort((a, b) => (a.order ?? 0) - (b.order ?? 0) || (a.name < b.name ? -1 : 1));
+  const goalOuts = id => [...K('goalOut').filter(o => o.goal === id).map(o => ({ ...o, src: 'manual' })),
+    ...K('liabPay').filter(p => p.fromGoal === id).map(p => ({ date: p.date, amount: p.amount, note: `Paid ${liabs().find(l => l.id === p.liab)?.name || 'liability'}`, src: 'liab', id: p.id }))]
+    .sort((a, b) => a.date < b.date ? -1 : 1);
+  const fixedMonthly = (g, key) => { let m = +g.monthly || 0; for (const h of [...(g.monthlyHist || [])].sort((a, b) => a.from < b.from ? -1 : 1)) if (h.from <= key) m = +h.amount; return m; };
+  // Simulate a goal up to date `until` (inclusive). Contributions happen on each salary day.
+  const goalSim = (g, until) => memo(`gs${g.id}${until}`, () => {
+    let bal = +g.opening || 0, due = g.mode === 'target' ? g.due : null;
+    const contrib = {}, events = [], outs = goalOuts(g.id); let oi = 0;
+    const flush = limit => { // process events with date < limit (exclusive) or <= if inclusive
+      while (true) {
+        const nextOut = oi < outs.length && outs[oi].date < limit ? outs[oi] : null;
+        const cashDue = g.mode === 'target' && g.autoCash !== false && due && due < limit ? due : null;
+        if (!nextOut && !cashDue) break;
+        if (cashDue && (!nextOut || cashDue <= nextOut.date)) {
+          bal -= +g.target; events.push({ date: cashDue, amount: -g.target, note: `Cashed out for ${g.name}` });
+          due = g.repeat ? addDays(addYearS(cashDue), 0) : null;
+        } else { bal -= +nextOut.amount; events.push({ date: nextOut.date, amount: -nextOut.amount, note: nextOut.note || 'Withdrawal' }); oi++; }
+      }
+    };
+    for (let k = g.startPeriod, i = 0; i < 240; k = addMonths(k, 1), i++) {
+      const p = period(k); if (p.start > until) break;
+      flush(p.start);
+      let c = 0;
+      if (g.mode === 'fixed') c = fixedMonthly(g, k);
+      else if (due && p.start <= due) { let n = 0; for (let q = k; period(q).start <= due; q = addMonths(q, 1)) n++; c = Math.max(0, (+g.target - bal)) / n; }
+      c = r3(c); bal += c; contrib[k] = c; if (c) events.push({ date: p.start, amount: c, note: `${p.label} saving` });
+    }
+    flush(addDays(until, 1));
+    return { balance: bal, contrib, events, nextDue: due };
+  });
+  const addYearS = s => { const [y, m, d] = s.split('-').map(Number); return ymd(y + 1, m, d); };
+  const goalContribFor = (g, key) => key < g.startPeriod ? 0 : (goalSim(g, period(key).start).contrib[key] || 0);
+
+  // ---------- Plan lines for a period (incl. generated goal lines) ----------
+  const linesFor = key => memo('lf' + key, () => {
+    const plan = planFor(key); if (!plan) return { plan: null, lines: [] };
+    const lines = (plan.lines || []).map(l => {
+      let amount = +l.amount || 0;
+      if (l.type === 'loan') amount = loanAmountFor(key, l.liab);
+      return { ...l, amount, fromSub: 0 };
+    });
+    for (const g of goals()) if (key >= g.startPeriod) {
+      const c = goalContribFor(g, key);
+      lines.push({ id: 'goal:' + g.id, name: g.name, group: 'Savings & debts', amount: c, type: 'goal', goalId: g.id, fromSub: 0 });
+    }
+    // Subsidy pays savings lines first (old fixed subsidy lines keep their stored split)
+    let sub = +plan.subsidy || 0;
+    for (const l of lines) if (l.subsidyFixed != null) { l.fromSub = Math.min(+l.subsidyFixed, l.amount); sub -= l.fromSub; }
+    for (const l of lines) if (l.type === 'goal') { const t = Math.max(0, Math.min(l.amount, sub)); l.fromSub = t; sub -= t; }
+    lines.forEach(l => { l.fromSal = r3(l.amount - l.fromSub); l.fromSub = r3(l.fromSub); });
+    const total = sumBy(lines, l => l.amount);
+    const income = (+plan.salary || 0) + (+plan.subsidy || 0);
+    return { plan, lines, total, income, unassigned: income - total, subUnassigned: Math.max(0, sub), salUnassigned: (+plan.salary || 0) - sumBy(lines, l => l.fromSal) };
+  });
+
+  // ---------- Credit card ----------
+  const cardExp = K('cardExp'), cardPay = K('cardPay');
+  const cats = () => S.card?.categories || [];
+  const catOwing = (cat, to = '9999-12-31', excludeId) => sumBy(cardExp.filter(e => e.cat === cat && e.date <= to), e => e.amount) - sumBy(cardPay.filter(p => p.cat === cat && p.date <= to && p.id !== excludeId), p => p.amount);
+  const cardSummary = () => {
+    const rows = cats().map(c => {
+      const spent = sumBy(cardExp.filter(e => e.cat === c.name), e => e.amount), paid = sumBy(cardPay.filter(p => p.cat === c.name), p => p.amount);
+      const month = sumBy(cardExp.filter(e => e.cat === c.name && e.date.slice(0, 7) === today.slice(0, 7)), e => e.amount);
+      return { ...c, spent, paid, owing: spent - paid, month };
+    });
+    const catTotal = sumBy(rows, r => r.owing);
+    const cardLiabs = liabs().filter(l => l.onCard).map(l => liabStatus(l.id));
+    const liabTotal = sumBy(cardLiabs, l => l.remaining);
+    const total = catTotal + liabTotal, limit = +S.card?.limit || 0;
+    const dd = +S.card?.dueDay || 0; let due = null;
+    if (dd) { const [y, m] = today.split('-').map(Number); due = ymd(y, m, dd); if (due < today) { const nk = addMonths(today.slice(0, 7), 1).split('-').map(Number); due = ymd(nk[0], nk[1], dd); } }
+    return { rows, catTotal, cardLiabs, liabTotal, total, limit, available: limit ? limit - total : null, due, daysToDue: due ? dayDiff(today, due) : null };
+  };
+  const cardMonth = mk => cats().map(c => {
+    const spent = sumBy(cardExp.filter(e => e.cat === c.name && e.date.slice(0, 7) === mk), e => e.amount);
+    const paid = sumBy(cardPay.filter(p => p.cat === c.name && p.date.slice(0, 7) === mk), p => p.amount);
+    const end = toS(new Date(Date.UTC(+mk.slice(0, 4), +mk.slice(5, 7), 0)));
+    return { ...c, spent, paid, owingEnd: catOwing(c.name, end), pct: +c.cap ? spent / c.cap : null };
+  });
+
+  // ---------- Shared summary for viewer ----------
+  const sharedHangouts = () => {
+    const k = currentKey, nd = nextHangDay(today);
+    const recent = [...hangExp].sort((a, b) => a.date < b.date ? 1 : -1).slice(0, 30).map(e => ({ date: e.date, amount: r3(e.amount), note: e.note || '' }));
+    return { balance: r3(hangBal()), nextDay: nd, nextShare: nd ? r3(periodSplit(periodKeyFor(nd)).share) : 0, weekday: WEEKDAYS[hangWd(today)], period: period(k).label, periodEnd: period(k).end, upcoming: hangDaysOf(k).filter(d => d.date >= today).map(d => ({ date: d.date, share: r3(d.share) })), recent };
+  };
+
+  return { S, today, items, period, periodKeyFor, currentKey, firstKey, planFor, versions, isHang, hangWd, periodSplit, budgetOn, dailyBal, owedPeople, owedTotal, dailyRows, hangBal, nextHangDay, hangDaysOf, liabs, liabStatus, liabPays, autoSchedule, goals, goalSim, goalOuts, goalContribFor, fixedMonthly, linesFor, cats, catOwing, cardSummary, cardMonth, sharedHangouts, K };
+}
