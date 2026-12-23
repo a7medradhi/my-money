@@ -213,6 +213,7 @@ function pgHome() {
   const payday = E.today === p.start || E.today === p.subsidy || (done < chkKeys.length && dayDiff(p.start, E.today) <= 3);
   const nh = E.nextHangDay();
   const recent = [...E.K('daily').map(e => ({ ...e, ic: '☕️', t: nt(e.note) || 'Daily spending' })), ...E.K('hangout').map(e => ({ ...e, ic: '🌙', t: nt(e.note) || 'Outing' })), ...E.K('cardExp').map(e => ({ ...e, ic: '💳', t: e.desc || e.cat }))]
+    .filter(e => e.date >= E.S.trackStart && e.date >= p.start)
     .sort((a, b) => a.date < b.date ? 1 : a.date > b.date ? -1 : 0).slice(0, 5);
   const hr = new Date().getHours();
   return { eyebrow: niceDateY(E.today), title: `<span style="font-size:28px">Good ${hr < 12 ? 'morning' : hr < 17 ? 'afternoon' : 'evening'}${firstName() ? ', ' + esc(firstName()) : ''}</span>`, html: `
@@ -230,8 +231,8 @@ function pgHome() {
      ${debts.map(d => `<div class="kv" style="margin-top:6px"><span>${esc(shortName(d))}</span><b class="n">${fmt(d.remaining)}</b></div>`).join('')}</div>` : ''}
    ${owed > 0.0004 ? `<div class="tile wide tap" data-a="go" data-p="daily"><div style="display:flex;gap:12px;align-items:center"><div class="ic bg-daily" style="margin:0">🤝</div><div class="tl" style="flex:1">People owe me</div><b class="n" style="font-size:20px">${fmt(owed)}</b></div></div>` : ''}
   </div>
-  <div class="sec"><h2>Latest</h2></div>
-  <div class="list">${recent.map(e => `<div class="item tap" data-a="edit" data-id="${e.id}"><div class="ic">${e.ic}</div><div class="tx"><div class="t1">${esc(e.t)}</div><div class="t2">${niceDate(e.date)}</div></div><div class="am">${N(e.amount)}</div></div>`).join('') || '<div class="empty">Nothing yet — tap + to add.</div>'}</div>` };
+  <div class="sec"><h2>Latest this salary</h2></div>
+  <div class="list">${recent.map(e => `<div class="item tap" data-a="edit" data-id="${e.id}"><div class="ic">${e.ic}</div><div class="tx"><div class="t1">${esc(e.t)}</div><div class="t2">${niceDate(e.date)}</div></div><div class="am">${N(e.amount)}</div></div>`).join('') || `<div class="empty">${E.today < E.S.trackStart ? `Starts with your December salary on ${niceDate(E.S.trackStart)}.` : 'Nothing yet — tap + to add.'}</div>`}</div>` };
 }
 const shortName = l => l.name.replace(/\s*\(.*\)/, '');
 
