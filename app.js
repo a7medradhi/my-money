@@ -1,5 +1,7 @@
-import { makeEngine, r3, fmt, todayStr, niceDate, niceDateY, monthLabel, addMonths, addDays, dayDiff, WEEKDAYS } from './engine.js';
-import { FIREBASE_CONFIG } from './config.js';
+// Every file is loaded with the current version number so iPhone never shows an old copy.
+const V = new URL(import.meta.url).search;
+const { makeEngine, r3, fmt, todayStr, niceDate, niceDateY, monthLabel, addMonths, addDays, dayDiff, WEEKDAYS } = await import('./engine.js' + V);
+const { FIREBASE_CONFIG } = await import('./config.js' + V);
 
 // ============ STORE (Firebase, or a local demo with ?demo) ============
 const DEMO = !FIREBASE_CONFIG.apiKey || new URLSearchParams(location.search).has('demo');
@@ -17,6 +19,7 @@ async function initDemo() {
     batchAdd: async xs => { xs.forEach(x => db.items.push({ id: id(), ...clone(x) })); save(); },
     update: async (i, p) => { const it = db.items.find(x => x.id === i); Object.assign(it, p); for (const k in p) if (p[k] === undefined) delete it[k]; save(); },
     remove: async i => { db.items = db.items.filter(x => x.id !== i); save(); },
+    batchRemove: async ids => { const s = new Set(ids); db.items = db.items.filter(x => !s.has(x.id)); save(); },
     setConfig: async (n, v) => { db[n] = clone(v); save(); },
     setCheck: async (k, v) => { db.checks[k] = v; save(); },
     setAccess: async v => { db.access = v; save(); },
@@ -41,6 +44,7 @@ async function initFirebase() {
     batchUpdate: async ups => { for (let i = 0; i < ups.length; i += 400) { const b = F.writeBatch(db); ups.slice(i, i + 400).forEach(([id, p]) => b.update(F.doc(db, 'items', id), p)); await b.commit(); } },
     update: (i, p) => F.updateDoc(F.doc(db, 'items', i), Object.fromEntries(Object.entries(p).map(([k, v]) => [k, v === undefined ? F.deleteField() : v]))),
     remove: i => F.deleteDoc(F.doc(db, 'items', i)),
+    batchRemove: async ids => { for (let i = 0; i < ids.length; i += 400) { const b = F.writeBatch(db); ids.slice(i, i + 400).forEach(x => b.delete(F.doc(db, 'items', x))); await b.commit(); } },
     setConfig: (n, v) => F.setDoc(c(n), clone(v)),
     setCheck: (k, v) => F.setDoc(c('checks'), { [k]: v }, { merge: true }),
     setAccess: v => F.setDoc(c('access'), clone(v)),
@@ -84,7 +88,7 @@ async function signIn() {
 // One-time fix: hangouts are tracked on their own from the Dec 2026 salary. Before that, all spending sat in daily (as in the Excel).
 let migrating = false;
 async function migrate() {
-  if (migrating || !st.settings || st.settings.schema >= 3) return; migrating = true;
+  if (migrating || !st.settings || st.settings.schema >= 4) return; migrating = true;
   try {
     let S = { ...st.settings };
     if (!(S.schema >= 2)) { // hangouts tracked on their own from the Dec 2026 salary
@@ -98,10 +102,16 @@ async function migrate() {
       for (const p of st.items.filter(i => i.kind === 'liabPay' && i.fromGoal === g.id)) await api.update(p.id, { fromGoal: undefined });
       await api.remove(g.id);
     }
+    if (!(S.schema >= 4)) { // Daily and Outings start fresh from the Dec 2026 salary
+      const start = '2026-12-24';
+      const old = st.items.filter(i => ['daily', 'hangout', 'repay'].includes(i.kind) && i.date < start).map(i => i.id);
+      if (old.length) await api.batchRemove(old);
+      S = { ...S, trackStart: start, dailyOpening: 0, hangOpening: 0 };
+    }
     const vs = clone(st.plans?.versions || []);
-    vs.forEach(v => { if (!v.lines.some(l => l.id === 'emerg')) v.lines.splice(v.lines.findIndex(l => l.id === 'card') + 1 || v.lines.length, 0, { id: 'emerg', name: 'Emergencies', group: 'Savings & debts', amount: 30, type: 'normal', subsidyFixed: 30 }); });
-    await api.setConfig('plans', { versions: vs });
-    await api.setConfig('settings', { ...S, schema: 3 });
+    if (!(st.settings.schema >= 3)) vs.forEach(v => { if (!v.lines.some(l => l.id === 'emerg')) v.lines.splice(v.lines.findIndex(l => l.id === 'card') + 1 || v.lines.length, 0, { id: 'emerg', name: 'Emergencies', group: 'Savings & debts', amount: 30, type: 'normal', subsidyFixed: 30 }); });
+    if (!(st.settings.schema >= 3)) await api.setConfig('plans', { versions: vs });
+    await api.setConfig('settings', { ...S, schema: 4 });
   } finally { migrating = false; }
 }
 // ============ HELPERS ============
@@ -163,7 +173,11 @@ function readForm() {
 }
 const hint = (n, h) => { const el = document.getElementById('h_' + n); if (el) el.innerHTML = h; };
 const show = (n, on) => { const el = document.getElementById('w_' + n); if (el) el.style.display = on ? '' : 'none'; };
-const askDel = async (what, fn) => { if (confirm(`Delete ${what}? This can't be undone.`)) { await fn(); closeSheet(); toast('Deleted'); } };
+const askDel = async (what, fn, btn) => {
+  btn = btn || document.querySelector('#sheet [data-a="del"]');
+  if (btn && !btn.dataset.armed) { btn.dataset.armed = '1'; const old = btn.textContent; btn.textContent = 'Tap again to delete'; btn.style.background = 'var(--neg)'; btn.style.color = '#fff'; setTimeout(() => { if (btn.isConnected) { delete btn.dataset.armed; btn.textContent = old; btn.style.background = ''; btn.style.color = ''; } }, 4000); return; }
+  await fn(); closeSheet(); toast('Deleted ✓');
+};
 const need = (ok, msg) => { if (!ok) { toast(msg); return true; } return false; };
 
 // ============ RENDER ============
@@ -175,11 +189,11 @@ function render() {
   if (st.role === 'none') { app.innerHTML = `<div class="splash"><div class="logo">BD</div><h2 style="margin:0">No access</h2><p><b>${esc(st.user.email)}</b> hasn't been given access.</p><button class="btn soft" style="max-width:320px" data-a="signout">Sign out</button></div>`; return; }
   if (st.role === 'viewer') return renderViewer();
   if (!st.settings || !st.plans) { app.innerHTML = `<div class="splash"><div class="logo">BD</div><h2 style="margin:0">Let's set you up</h2><p>Bring in your budget plan and everything from your two Excel trackers.</p><button class="btn" style="max-width:320px" data-a="seed">Load my setup and history</button><button class="btn soft" style="max-width:320px" data-a="seedEmpty">Setup only, no history</button></div>`; return; }
-  if (!(st.settings.schema >= 3)) { migrate(); }
+  if (!(st.settings.schema >= 4)) { migrate(); }
   E = makeEngine({ settings: st.settings, plans: st.plans, items: st.items });
-  const pages = { home: pgHome, budget: pgBudget, daily: pgDaily, out: pgOut, more: pgMore, card: pgCard, debts: pgDebts, save: pgSave, settings: pgSettings };
+  const pages = { records: pgRecords, home: pgHome, budget: pgBudget, daily: pgDaily, out: pgOut, more: pgMore, card: pgCard, debts: pgDebts, save: pgSave, settings: pgSettings };
   const pg = (pages[ui.page] || pgHome)();
-  const tab = ['card', 'debts', 'save', 'settings'].includes(ui.page) ? 'more' : ui.page;
+  const tab = ['card', 'debts', 'save', 'settings', 'records'].includes(ui.page) ? 'more' : ui.page;
   app.innerHTML = `<div class="top"><div class="ttl">${pg.eyebrow ? `<div class="eyebrow">${pg.eyebrow}</div>` : ''}<h1>${pg.title}</h1></div>${pg.back ? `<button class="round" data-a="go" data-p="more" aria-label="Back">‹</button>` : ''}${DEMO ? '<span class="pill warn">Demo</span>' : ''}</div>
    <main>${pg.html}</main>
    <button class="fab" data-a="add" aria-label="Add">+</button>
@@ -299,26 +313,28 @@ function balTable(rows, cols, tapAct) {
   return `<div class="card" style="padding:6px 10px"><table><tr>${cols.map(c => `<th>${c}</th>`).join('')}</tr>${rows.join('') || `<tr><td colspan="${cols.length}" class="mute">Nothing yet</td></tr>`}</table></div>`;
 }
 function pgDaily() {
-  const today = E.today, bal = E.dailyBal(), left = E.dailyLeft(), days = E.dailyDaysLeft(), owed = E.owedTotal();
+  const notYet = E.today < E.S.trackStart, sk = E.periodKeyFor(E.S.trackStart);
+  const today = E.today, bal = E.dailyBal(); let left = E.dailyLeft(); const days = E.dailyDaysLeft(), owed = E.owedTotal();
   const b = E.budgetOn(today).daily, spentToday = E.K('daily').filter(e => e.date === today).reduce((a, e) => a + +e.amount, 0);
   const tomorrow = addDays(today, 1), tb = E.budgetOn(tomorrow).daily;
-  const people = E.owedPeople().filter(p => Math.abs(p.outstanding) > 0.0004);
-  const k = ui.dailyKey || E.currentKey, rows = E.dailyRows(k);
-  const sentence = bal >= 0 ? `You can still spend this today. Whatever is left carries to tomorrow${tb ? `, which adds ${fmt(tb)} → <b>${fmt(bal + tb)}</b>` : ''}.`
+  const people = E.owedPeople();
+  const k = ui.dailyKey || (notYet ? sk : E.currentKey), rows = E.dailyRows(k);
+  if (notYet) { left = E.periodSplit(sk).dailyTotal; }
+  const sentence = notYet ? `Daily tracking starts with your December salary on <b>${niceDate(E.S.trackStart)}</b>.` : bal >= 0 ? `You can still spend this today. Whatever is left carries to tomorrow${tb ? `, which adds ${fmt(tb)} → <b>${fmt(bal + tb)}</b>` : ''}.`
     : `You're <b>${fmt(-bal)}</b> over today. It carries to tomorrow${tb ? `, which adds ${fmt(tb)} → <b>${fmt(bal + tb)}</b>` : ''}.`;
   const tr = rows.map(r => `<tr class="${r.date === today ? 'today' : ''} tap" data-a="day" data-d="${r.date}"><td>${niceDate(r.date)}${r.hang ? ' 🌙' : ''}</td><td class="n">${r.budget ? fmt(r.budget) : '–'}</td><td class="n">${r.actual ? fmt(r.actual) : (r.bal == null ? '' : '–')}</td><td class="n ${neg(r.bal)}"><b>${r.bal == null ? '' : fmt(r.bal)}</b></td></tr>`);
   return { title: 'Daily', eyebrow: 'My daily spending', html: `
   <div class="hero c-daily"><div class="two">
     <div><div class="k">Today · ${niceDate(today)}</div><div class="v2 n">${fmt(bal)}</div><div class="s" style="font-size:13px">total you can spend today</div></div>
-    <div><div class="k">Whole period</div><div class="v2 n">${fmt(left)}</div><div class="s" style="font-size:13px">left until payday ${niceDate(E.period(addMonths(E.currentKey, 1)).start)}</div></div></div>
+    <div><div class="k">Whole period</div><div class="v2 n">${fmt(left)}</div><div class="s" style="font-size:13px">${notYet ? 'for the December salary' : `left until payday ${niceDate(E.period(addMonths(E.currentKey, 1)).start)}`}</div></div></div>
    <div class="s" style="margin-top:12px">${sentence}</div></div>
   <div class="tiles">
-   <div class="tile"><div class="tl">Spent today</div><div class="tv n ${spentToday > b + 0.0004 ? 'neg' : ''}">${fmt(spentToday)}</div><div class="ts">${E.isHangSplit(today) ? 'Outing day — no daily allowance' : `today's allowance ${fmt(b)}`}</div></div>
-   <div class="tile"><div class="tl">Per day until payday</div><div class="tv n ${neg(left)}">${left >= 0 && days ? fmt(left / days) : '–'}</div><div class="ts">${days} day${days === 1 ? '' : 's'} left incl. today</div></div>
+   ${notYet ? `<div class="tile wide"><div class="tl">Starts ${niceDateY(E.S.trackStart)}</div><div class="ts" style="margin-top:6px">December salary: ${fmt(E.periodSplit(sk).rate)} a day for ${E.periodSplit(sk).normalDays} days = ${fmt(left)} for daily spending.</div></div>` : `<div class="tile"><div class="tl">Spent today</div><div class="tv n ${spentToday > b + 0.0004 ? 'neg' : ''}">${fmt(spentToday)}</div><div class="ts">${E.isHangSplit(today) ? 'Outing day — no daily allowance' : `today's allowance ${fmt(b)}`}</div></div>
+   <div class="tile"><div class="tl">Per day until payday</div><div class="tv n ${neg(left)}">${left >= 0 && days ? fmt(left / days) : '–'}</div><div class="ts">${days} day${days === 1 ? '' : 's'} left incl. today</div></div>`}
   </div>
   <button class="btn c-daily" data-a="addDaily">＋ Add daily spending</button>
-  ${people.length ? `<div class="sec"><h2>🤝 Owed to me</h2></div><div class="list">${people.map(p => `<div class="item tap" data-a="person" data-n="${esc(p.name)}"><div class="ic bg-daily">${esc(p.name[0].toUpperCase())}</div><div class="tx"><div class="t1">${esc(p.name)}</div><div class="t2">Tap when they pay you back</div></div><div class="am">${N(p.outstanding)}</div><span class="chev">›</span></div>`).join('')}</div>
-   <p class="mute" style="font-size:14px;margin:6px">If everyone pays you back, today's balance would be <b class="n">${fmt(bal + owed)}</b>.</p>` : ''}
+  ${people.length ? `<div class="sec"><h2>🤝 Owed to me</h2></div><div class="list">${people.map(p => `<div class="item tap" data-a="person" data-n="${esc(p.name)}"><div class="ic bg-daily">${esc(p.name[0].toUpperCase())}</div><div class="tx"><div class="t1">${esc(p.name)}</div><div class="t2">${p.outstanding > 0.0004 ? 'Tap to mark paid, edit or cancel' : 'Settled ✓ · tap to view'}</div></div><div class="am">${p.outstanding > 0.0004 ? N(p.outstanding) : '<span class="mute">0.000</span>'}</div><span class="chev">›</span></div>`).join('')}</div>
+   ${owed > 0.0004 ? `<p class="mute" style="font-size:14px;margin:6px">If everyone pays you back, today's balance would be <b class="n">${fmt(bal + owed)}</b>.</p>` : ''}` : ''}
   <div class="sec"><h2>📅 Day by day</h2></div>
   <div class="persw"><button data-a="dper" data-d="-1">‹</button><div class="pc"><b>${monthLabel(k)} salary</b><span>${niceDate(E.period(k).start)} → ${niceDate(E.period(k).end)}</span></div><button data-a="dper" data-d="1">›</button></div>
   ${balTable(tr, ['Day', 'Allowance', 'Spent', 'Balance'])}
@@ -353,11 +369,15 @@ function repayForm(r = {}, person) {
     onDelete: r.id ? () => askDel('this repayment', () => api.remove(r.id)) : null });
 }
 function personSheet(name) {
-  const p = E.owedPeople().find(x => x.name === name); if (!p) return;
-  sheet(`<h3>${esc(name)}</h3><p class="lead">Owes you <b class="n">${fmt(p.outstanding)}</b></p>
-   <div class="list">${p.entries.map(e => `<div class="item tap" data-a="edit" data-id="${e.id}"><div class="ic">☕️</div><div class="tx"><div class="t1">${esc(e.note || 'Paid for them')}</div><div class="t2">${niceDate(e.date)}</div></div><div class="am">${N(e.owedAmt)}</div></div>`).join('')}
-   ${p.repays.map(r => `<div class="item tap" data-a="edit" data-id="${r.id}"><div class="ic">↩︎</div><div class="tx"><div class="t1">Paid back</div><div class="t2">${niceDate(r.date)}</div></div><div class="am ok">−${N(r.amount)}</div></div>`).join('')}</div>
-   <div class="row2"><button class="btn soft" data-a="close">Close</button>${p.outstanding > 0 ? `<button class="btn c-daily" data-a="repayP" data-n="${esc(name)}">They paid me</button>` : ''}</div>`);
+  const p = E.owedPeople().find(x => x.name === name); if (!p) { closeSheet(); return; }
+  const mini = (act, id, label) => `<button class="pill bad" style="border:0;padding:7px 11px;font-size:13px" data-a="${act}" data-id="${id}">${label}</button>`;
+  sheet(`<h3>${esc(name)}</h3><p class="lead">${p.outstanding > 0.0004 ? `Owes you <b class="n">${fmt(p.outstanding)}</b>` : 'Settled ✓'}</p>
+   <div class="sec" style="margin-top:4px"><h2 style="font-size:16px">You paid for them</h2></div>
+   <div class="list">${p.entries.map(e => `<div class="item"><div class="ic">☕️</div><div class="tx tap" data-a="edit" data-id="${e.id}"><div class="t1">${fmt(e.owedAmt)} owed</div><div class="t2">${niceDate(e.date)} · ${esc(nt(e.note) || 'Daily spending')} (${fmt(e.amount)})</div></div>${mini('unowe', e.id, 'Cancel')}</div>`).join('') || '<div class="empty">Nothing</div>'}</div>
+   ${p.repays.length ? `<div class="sec"><h2 style="font-size:16px">They paid you back</h2></div><div class="list">${p.repays.map(r => `<div class="item"><div class="ic">↩︎</div><div class="tx tap" data-a="edit" data-id="${r.id}"><div class="t1">${fmt(r.amount)}</div><div class="t2">${niceDate(r.date)}</div></div>${mini('rmItem', r.id, 'Delete')}</div>`).join('')}</div>` : ''}
+   <p class="mute" style="font-size:13px;margin:6px">"Cancel" keeps the spending but removes the amount they owe. Tap a line to edit it.</p>
+   ${p.outstanding > 0.0004 ? `<button class="btn c-daily" data-a="repayP" data-n="${esc(name)}">They paid me</button><div style="height:10px"></div>` : ''}
+   <div class="row2" style="margin-top:0"><button class="btn soft" data-a="close">Close</button><button class="btn danger" data-a="clearPerson" data-n="${esc(name)}">Clear all for ${esc(name)}</button></div>`);
 }
 function daySheet(d) {
   const ds = E.K('daily').filter(e => e.date === d), hs = E.K('hangout').filter(e => e.date === d);
@@ -369,11 +389,11 @@ function daySheet(d) {
 function outBody(s, owner) {
   const bal = s.balance, today = E ? E.today : new Date().toISOString().slice(0, 10);
   const nxt = s.nextDay && s.nextDay > today ? s.nextDay : null;
-  const sentence = (bal >= 0 ? `Available for outings today.` : `You've spent <b>${fmt(-bal)}</b> ahead.`) + (s.nextDay ? ` ${s.nextDay === today ? 'Today' : niceDate(s.nextDay)} adds <b>${fmt(s.nextShare)}</b>${s.nextDay === today ? ' (already included)' : ` → <b>${fmt(bal + s.nextShare)}</b>`}.` : '');
+  const sentence = E && today < E.S.trackStart ? `Outings start with your December salary on <b>${niceDate(E.S.trackStart)}</b>, which adds <b>${fmt(s.nextShare)}</b>.` : (bal >= 0 ? `Available for outings today.` : `You've spent <b>${fmt(-bal)}</b> ahead.`) + (s.nextDay ? ` ${s.nextDay === today ? 'Today' : niceDate(s.nextDay)} adds <b>${fmt(s.nextShare)}</b>${s.nextDay === today ? ' (already included)' : ` → <b>${fmt(bal + s.nextShare)}</b>`}.` : '');
   const rows = (s.rows || []).map(r => `<tr class="${r.date === today ? 'today' : ''}"><td>${niceDate(r.date)}${r.added ? ' 🌙' : ''}</td><td class="n">${r.added ? fmt(r.added) : '–'}</td><td class="n">${r.spent ? fmt(r.spent) : (r.bal == null ? '' : '–')}</td><td class="n ${neg(r.bal)}"><b>${r.bal == null ? '' : fmt(r.bal)}</b></td></tr>`);
   return `<div class="hero c-out"><div class="two">
     <div><div class="k">Today</div><div class="v2 n">${fmt(bal)}</div><div class="s" style="font-size:13px">total for outings today</div></div>
-    <div><div class="k">Whole period</div><div class="v2 n">${fmt(s.periodLeft ?? bal)}</div><div class="s" style="font-size:13px">left until payday</div></div></div>
+    <div><div class="k">Whole period</div><div class="v2 n">${fmt(s.periodLeft ?? bal)}</div><div class="s" style="font-size:13px">${E && E.today < E.S.trackStart ? 'for the December salary' : 'left until payday'}</div></div></div>
    <div class="s" style="margin-top:12px">${sentence}</div>
     ${s.periodTotal ? `<div class="s" style="font-size:13.5px;margin-top:10px;opacity:.85">This salary: ${fmt(s.periodTotal)} over ${s.periodDays} ${esc(s.weekday)}s · ${fmt(s.spentPeriod)} spent</div>` : ''}</div>
    ${owner ? '<button class="btn c-out" data-a="addOut">＋ Add an outing</button>' : ''}
@@ -385,7 +405,8 @@ function outBody(s, owner) {
 }
 function pgOut() {
   const s = E.sharedHangouts(); s.recent = E.K('hangout').sort((a, b) => a.date < b.date ? 1 : -1).slice(0, 30);
-  const hk = ui.outKey || E.currentKey; if (hk !== E.currentKey) { s.rows = E.hangRows(hk); s.period = E.period(hk).label; }
+  const outNotYet = E.today < E.S.trackStart; const hk = ui.outKey || (outNotYet ? E.periodKeyFor(E.S.trackStart) : E.currentKey); if (hk !== E.currentKey) { s.rows = E.hangRows(hk); s.period = E.period(hk).label; }
+  if (outNotYet) { const spx = E.periodSplit(E.periodKeyFor(E.S.trackStart)); s.periodLeft = r3(spx.hangTotal); }
   const outPer = `<div class="persw"><button data-a="oper" data-d="-1">‹</button><div class="pc"><b>${monthLabel(hk)} salary</b><span>${niceDate(E.period(hk).start)} → ${niceDate(E.period(hk).end)}</span></div><button data-a="oper" data-d="1">›</button></div>`;
   const sp = E.periodSplit(nextKeyAfterSalary() === E.currentKey ? E.currentKey : E.periodKeyFor(s.nextDay || E.today));
   return { title: 'Outings', eyebrow: 'Our time out together', html: `${outBody(s, true).replace('<!--PER-->', outPer)}
@@ -418,7 +439,34 @@ function pgMore() {
   const owe = E.liabs().reduce((a, l) => a + E.liabStatus(l.id).remaining, 0);
   const it = (p, ic, bg, t, s, v) => `<div class="item tap" data-a="go" data-p="${p}"><div class="ic ${bg}">${ic}</div><div class="tx"><div class="t1">${t}</div><div class="t2">${s}</div></div>${v != null ? `<div class="am">${N(v)}</div>` : ''}<span class="chev">›</span></div>`;
   return { title: 'More', html: `<div class="list">${it('card', '💳', 'bg-card', 'Credit card', c.due ? `Due ${niceDate(c.due)}` : 'Purchases and payments', c.total)}${it('debts', '📉', 'bg-debt', 'What I owe', 'iPhone and loan from Bayan', owe)}${it('save', '🐷', 'bg-save', 'Savings', 'Pots and how much you will have', saved)}</div>
-   <div class="list">${it('settings', '⚙️', '', 'Settings', 'Sharing, pay days, card, backup', null)}</div>` };
+   <div class="list">${it('records', '🗂️', '', 'All my entries', 'Find, edit or delete anything', null)}${it('settings', '⚙️', '', 'Settings', 'Sharing, pay days, card, backup', null)}</div>` };
+}
+
+// ---------- ALL RECORDS ----------
+const REC = { daily: ['☕️', 'Daily'], hangout: ['🌙', 'Outing'], repay: ['🤝', 'Paid back'], cardExp: ['💳', 'Card purchase'], cardPay: ['✅', 'Card payment'], liabPay: ['📉', 'Debt payment'], goalOut: ['🐷', 'Savings out'] };
+function recTitle(e) {
+  if (e.kind === 'daily') return (nt(e.note) || 'Daily spending') + (e.owedBy ? ` · ${e.owedBy} owes ${fmt(e.owedAmt)}` : '');
+  if (e.kind === 'hangout') return nt(e.note) || 'Outing';
+  if (e.kind === 'repay') return `${e.person} paid back`;
+  if (e.kind === 'cardExp') return e.desc ? `${e.desc} · ${e.cat}` : e.cat;
+  if (e.kind === 'cardPay') return `Paid off ${e.cat} (${e.type})`;
+  if (e.kind === 'liabPay') return shortName(E.liabs().find(l => l.id === e.liab) || { name: 'Debt' });
+  if (e.kind === 'goalOut') return `${E.goals().find(g => g.id === e.goal)?.name || 'Savings'}${e.note ? ' · ' + e.note : ''}`;
+  return e.kind;
+}
+function pgRecords() {
+  const f = ui.recFilter || 'all', q = (ui.recQ || '').toLowerCase();
+  let rs = st.items.filter(i => REC[i.kind] && (f === 'all' || i.kind === f));
+  if (q) rs = rs.filter(i => (recTitle(i) + ' ' + i.amount).toLowerCase().includes(q));
+  rs.sort((x, y) => x.date < y.date ? 1 : x.date > y.date ? -1 : 0);
+  const lim = ui.recAll ? rs.length : 60;
+  const chips = [['all', 'All'], ...Object.entries(REC).map(([k, [ic, l]]) => [k, `${ic} ${l}`])];
+  return { title: 'All entries', back: true, html: `
+   <div class="fld"><input id="recQ" placeholder="Search…" value="${esc(ui.recQ || '')}" data-a="recQ"></div>
+   <div class="chips" style="padding-bottom:10px">${chips.map(([k, l]) => `<button class="chip" style="border:0;min-width:auto;${f === k ? 'background:var(--ink);color:var(--bg)' : ''}" data-a="recF" data-v="${k}"><b style="font-size:14px">${l}</b></button>`).join('')}</div>
+   <div class="list">${rs.slice(0, lim).map(e => `<div class="item tap" data-a="edit" data-id="${e.id}"><div class="ic">${REC[e.kind][0]}</div><div class="tx"><div class="t1">${esc(recTitle(e))}</div><div class="t2">${niceDateY(e.date)} · ${REC[e.kind][1]}</div></div><div class="am">${N(e.amount)}</div><span class="chev">›</span></div>`).join('') || '<div class="empty">Nothing found</div>'}</div>
+   ${rs.length > lim ? `<button class="btn soft" data-a="recAll">Show all ${rs.length}</button>` : ''}
+   <p class="mute center" style="font-size:13px">Tap any entry to edit or delete it.</p>` };
 }
 
 // ---------- CARD ----------
@@ -614,8 +662,8 @@ document.addEventListener('click', async e => {
     case 'claim': await api.setAccess({ owner: st.user.uid, ownerEmail: st.user.email, viewers: [] }); return location.reload();
     case 'seed': case 'seedEmpty': {
       t.disabled = true; t.textContent = 'Loading…';
-      const { SEED_SETTINGS, SEED_PLANS, SEED_GOALS } = await import('./seedconfig.js');
-      const items = a === 'seed' ? (await import('./seed.js')).SEED_ITEMS : [];
+      const { SEED_SETTINGS, SEED_PLANS, SEED_GOALS } = await import('./seedconfig.js' + V);
+      const items = a === 'seed' ? (await import('./seed.js' + V)).SEED_ITEMS : [];
       if (st.items.length) await api.wipe();
       await api.batchAdd([...items, ...SEED_GOALS]); await api.setConfig('plans', SEED_PLANS); await api.setConfig('settings', SEED_SETTINGS);
       return toast('All set ✓');
@@ -625,6 +673,11 @@ document.addEventListener('click', async e => {
     case 'del': return fx?.onDelete?.();
     case 'add': return addSheet();
     case 'bper': ui.budgetKey = addMonths(ui.budgetKey || E.currentKey, +d.d); return render();
+    case 'unowe': await api.update(d.id, { owedBy: undefined, owedAmt: undefined }); toast('Cancelled ✓'); { const n = $('#sheet h3')?.textContent; return n && E.owedPeople().some(p => p.name === n) ? personSheet(n) : closeSheet(); }
+    case 'rmItem': return askDel('', async () => { await api.remove(d.id); }, t);
+    case 'clearPerson': return askDel('', async () => { const p = E.owedPeople().find(x => x.name === d.n); for (const e of p.entries) await api.update(e.id, { owedBy: undefined, owedAmt: undefined }); for (const r of p.repays) await api.remove(r.id); }, t);
+    case 'recF': ui.recFilter = d.v; return render();
+    case 'recAll': ui.recAll = true; return render();
     case 'oper': ui.outKey = addMonths(ui.outKey || E.currentKey, +d.d); return render();
     case 'dper': ui.dailyKey = addMonths(ui.dailyKey || E.currentKey, +d.d); return render();
     case 'bview': ui.budgetView = d.v; return render();
@@ -663,6 +716,8 @@ document.addEventListener('click', async e => {
     case 'export': { const b = new Blob([JSON.stringify({ exported: new Date().toISOString(), settings: st.settings, plans: st.plans, checks: st.checks, items: st.items }, null, 1)], { type: 'application/json' }); const l = document.createElement('a'); l.href = URL.createObjectURL(b); l.download = `my-money-backup-${E.today}.json`; l.click(); return; }
   }
 });
+let recT = null;
+document.addEventListener('input', e => { if (e.target.dataset?.a === 'recQ') { clearTimeout(recT); recT = setTimeout(() => { ui.recQ = e.target.value; render(); const el = $('#recQ'); if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); } }, 350); } });
 document.addEventListener('change', e => {
   const a = e.target.dataset?.a;
   if (a === 'cardMonth') { ui.cardMonth = e.target.value; render(); }
@@ -671,4 +726,8 @@ document.addEventListener('change', e => {
 $('#dlg').addEventListener('click', e => { if (e.target.id === 'dlg') closeSheet(); });
 $('#dlg').addEventListener('close', unlock);
 
+document.addEventListener('visibilitychange', async () => {
+  if (document.visibilityState !== 'visible') return;
+  try { const v = (await (await fetch('version.txt?' + Date.now(), { cache: 'no-store' })).text()).trim(); if (v && '?v=' + v !== V) location.reload(); } catch {}
+});
 (DEMO ? initDemo() : initFirebase()).catch(e => { $('#app').innerHTML = `<div class="splash"><div class="note bad">Could not start: ${esc(e.message)}</div></div>`; });
