@@ -173,10 +173,8 @@ export function makeEngine(state) {
     const plan = goalPlan(g, addMonths(untilKey, 1));
     const ev = [];
     for (const [k, c] of Object.entries(plan.contrib)) {
-      if (!c) continue; const p = period(k); const line = linesFor(k).lines.find(l => l.id === 'goal:' + g.id);
-      const sub = line ? Math.min(line.fromSub, c) : 0, sal = r3(c - sub);
-      if (sal > 0.0004) ev.push({ date: p.start, amount: sal, note: `${p.label} saving (from salary)` });
-      if (sub > 0.0004) ev.push({ date: p.subsidy, amount: r3(sub), note: `${monthLabel(k)} saving (from subsidy)` });
+      if (!c) continue; const p = period(k); // savings arrive with the subsidy
+      ev.push({ date: p.subsidy, amount: c, note: `${monthLabel(k)} saving (from subsidy)` });
     }
     plan.cash.forEach(x => ev.push({ date: x.date, amount: -x.amount, note: `Cashed out for ${g.name}` }));
     goalOuts(g.id).forEach(o => ev.push({ date: o.date, amount: -o.amount, note: o.note || 'Withdrawal' }));
@@ -203,10 +201,12 @@ export function makeEngine(state) {
     let sub = +plan.subsidy || 0;
     for (const l of lines) if (l.subsidyFixed != null) { l.fromSub = Math.min(+l.subsidyFixed, l.amount); sub -= l.fromSub; }
     for (const l of lines) if (l.type === 'goal') { const t = Math.max(0, Math.min(l.amount, sub)); l.fromSub = t; sub -= t; }
-    lines.forEach(l => { l.fromSal = r3(l.amount - l.fromSub); l.fromSub = r3(l.fromSub); });
+    // Savings pots are paid from the subsidy only, never from the salary
+    let subShort = 0;
+    lines.forEach(l => { if (l.type === 'goal') { subShort += l.amount - l.fromSub; l.fromSal = 0; } else l.fromSal = r3(l.amount - l.fromSub); l.fromSub = r3(l.fromSub); });
     const total = sumBy(lines, l => l.amount);
     const income = (+plan.salary || 0) + (+plan.subsidy || 0);
-    return { plan, lines, total, income, unassigned: income - total, subUnassigned: Math.max(0, sub), salUnassigned: (+plan.salary || 0) - sumBy(lines, l => l.fromSal) };
+    return { plan, lines, total, income, unassigned: income - total, subUnassigned: Math.max(0, sub), subShort: r3(subShort), salUnassigned: (+plan.salary || 0) - sumBy(lines, l => l.fromSal) };
   });
 
   // ---------- Credit card ----------

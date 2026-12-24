@@ -267,6 +267,7 @@ function pgBudget() {
     <div class="legend">${gTot.map(G => `<div class="lg"><span class="dot" style="background:${G.col}"></span><span>${G.g}</span><b class="n">${fmt(G.t)}</b><span class="mute" style="width:42px;text-align:right">${Math.round(G.t / L.income * 100)}%</span></div>`).join('')}</div>
     <div style="margin-top:10px">${status}</div></div>
    ${un < 0 ? `<div class="note bad">Your budgets add up to <b>${fmt(L.total)}</b> but only <b>${fmt(L.income)}</b> comes in. Lower a budget or a savings pot by <b>${fmt(-un)}</b>.</div>` : ''}
+   ${L.subShort > 0.0004 ? `<div class="note bad">🏛 Savings pots are paid from the subsidy only. This subsidy (<b>${fmt(L.plan.subsidy)}</b>) is <b>${fmt(L.subShort)}</b> short for Emergencies and the pots. Lower Emergencies or a savings pot by that amount.</div>` : L.subUnassigned > 0.0004 ? `<div class="note">🏛 <b>${fmt(L.subUnassigned)}</b> of the subsidy is not given a job yet.</div>` : ''}
    <div class="seg"><button class="${ui.budgetView !== 'check' ? 'on' : ''}" data-a="bview" data-v="plan">My budgets</button><button class="${ui.budgetView === 'check' ? 'on' : ''}" data-a="bview" data-v="check">Payday checklist</button></div>
    ${body}
    <p class="mute center" style="font-size:13px;margin-top:18px">Tap any budget to change it.</p>` };
