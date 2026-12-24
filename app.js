@@ -390,7 +390,7 @@ function daySheet(d) {
 
 // ---------- OUTINGS ----------
 function outBody(s, owner) {
-  const bal = s.balance, today = E ? E.today : new Date().toISOString().slice(0, 10);
+  const bal = s.balance, today = E ? E.today : todayStr();
   const nxt = s.nextDay && s.nextDay > today ? s.nextDay : null;
   const sentence = E && today < E.S.trackStart ? `Outings start with your December salary on <b>${niceDate(E.S.trackStart)}</b>, which adds <b>${fmt(s.nextShare)}</b>.` : (bal >= 0 ? `Available for outings today.` : `You've spent <b>${fmt(-bal)}</b> ahead.`) + (s.nextDay ? ` ${s.nextDay === today ? 'Today' : niceDate(s.nextDay)} adds <b>${fmt(s.nextShare)}</b>${s.nextDay === today ? ' (already included)' : ` → <b>${fmt(bal + s.nextShare)}</b>`}.` : '');
   const rows = (s.rows || []).map(r => `<tr class="${r.date === today ? 'today' : ''}"><td>${niceDate(r.date)}${r.added ? ' 🌙' : ''}</td><td class="n">${r.added ? fmt(r.added) : '–'}</td><td class="n">${r.spent ? fmt(r.spent) : (r.bal == null ? '' : '–')}</td><td class="n ${neg(r.bal)}"><b>${r.bal == null ? '' : fmt(r.bal)}</b></td></tr>`);
@@ -425,7 +425,29 @@ function outForm(e = {}) {
     onDelete: e.id ? () => askDel('this outing', () => api.remove(e.id)) : null });
 }
 function renderViewer() {
-  const s = st.shared;
+  // roll the shared numbers forward to today, so they stay right even if Ahmed hasn't opened the app since
+  let s = st.shared && { ...st.shared };
+  if (s && s.updatedAt && s.ahead) {
+    const d = new Date(s.updatedAt), upd = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`, t = todayStr();
+    if (t > upd) {
+      const per = s.ahead.find(p => p.start <= t && t <= p.end);
+      let b = s.balance; // balance at the end of the last update day
+      s.ahead.forEach(p => p.rows.forEach(r => { if (r.date > upd && r.date <= t) b += r.added - r.spent; }));
+      s.balance = r3(b);
+      if (per) {
+        let rb = s.balance - per.rows.filter(r => r.date > upd && r.date <= t).reduce((x, r) => x + r.added - r.spent, 0);
+        // rebuild the day-by-day table for the current salary
+        const before = per.rows.filter(r => r.date <= upd);
+        const startBal = s.balance - per.rows.filter(r => r.date <= t).reduce((x, r) => x + r.added - r.spent, 0);
+        let run = startBal;
+        s.rows = per.rows.map(r => { if (r.date <= t) { run += r.added - r.spent; return { ...r, bal: r3(run) }; } return { ...r, bal: null }; });
+        s.period = per.label; s.periodTotal = r3(per.rows.reduce((x, r) => x + r.added, 0)); s.periodDays = per.rows.filter(r => r.added).length;
+        s.spentPeriod = r3(per.rows.filter(r => r.date <= t).reduce((x, r) => x + r.spent, 0));
+        s.periodLeft = r3(s.balance + per.rows.filter(r => r.date > t).reduce((x, r) => x + r.added, 0));
+      }
+      const nx = s.ahead.flatMap(p => p.rows).find(r => r.date > t && r.added); s.nextDay = nx ? nx.date : null; if (nx) s.nextShare = nx.added;
+    }
+  }
   $('#app').innerHTML = `<div class="top"><div class="ttl"><div class="eyebrow">Shared with you</div><h1>Our outings</h1></div><button class="round" data-a="signout" aria-label="Sign out">⎋</button></div>
    <main>${s ? outBody(s, false) + `<p class="mute center" style="font-size:13px">Updated ${s.updatedAt ? new Date(s.updatedAt).toLocaleString() : ''}</p>` : '<div class="card">Nothing shared yet.</div>'}</main>`;
 }
