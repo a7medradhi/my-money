@@ -127,7 +127,7 @@ const TABS = [['home', '🏠', 'Home'], ['budget', '🧮', 'Budget'], ['daily', 
 const GROUPS = [['Living costs', '🏠', '#2f6fde'], ['Spending', '🛍️', '#8a4fd8'], ['Savings & debts', '🏦', '#1d9a68']];
 const LINE_IC = { fixed: '🚗', groc: '🛒', fuel: '⛽️', wash: '🧽', mobile: '📱', barber: '💈', gym: '🏋️', daily: '☕️', bdaily: '👛', forme: '🙋‍♂️', forbayan: '💐', friends: '🧑‍🤝‍🧑', travel: '✈️', bayanloan: '🤝', card: '💳', emerg: '🛟', annual: '📆' };
 const CAT_IC = { Needs: '🛒', Hangouts: '🌙', Emergencies: '🛟', Shopping: '🛍️', Barber: '💈', Fuel: '⛽️', Bills: '🧾', Gym: '🏋️', Others: '📦' };
-const lineIcon = l => l.type === 'goal' ? '🐷' : LINE_IC[l.id] || '•';
+const lineIcon = l => l.type === 'goal' ? '💰' : LINE_IC[l.id] || '•';
 const go = p => { ui.page = p; localStorage.setItem('mm-page', p); scrollTo(0, 0); render(); };
 const firstName = () => (st.user?.displayName || '').split(' ')[0];
 const nextKeyAfterSalary = () => E.today >= E.period(E.currentKey).start ? addMonths(E.currentKey, 1) : E.currentKey;
@@ -190,51 +190,70 @@ function render() {
   if (st.role === 'viewer') return renderViewer();
   if (!st.settings || !st.plans) { app.innerHTML = `<div class="splash"><div class="logo">BD</div><h2 style="margin:0">Let's set you up</h2><p>Bring in your budget plan and everything from your two Excel trackers.</p><button class="btn" style="max-width:320px" data-a="seed">Load my setup and history</button><button class="btn soft" style="max-width:320px" data-a="seedEmpty">Setup only, no history</button></div>`; return; }
   if (!(st.settings.schema >= 4)) { migrate(); }
-  else if (!cleaning) { const old = st.items.filter(i => ['daily', 'hangout', 'repay'].includes(i.kind) && i.date < st.settings.trackStart).map(i => i.id); if (old.length) { cleaning = true; api.batchRemove(old).finally(() => { cleaning = false; }); } }
+  else if (!cleaning) { const old = st.items.filter(i => ['daily', 'hangout', 'repay', 'writeoff'].includes(i.kind) && i.date < st.settings.trackStart).map(i => i.id); if (old.length) { cleaning = true; api.batchRemove(old).finally(() => { cleaning = false; }); } }
   E = makeEngine({ settings: st.settings, plans: st.plans, items: st.items });
   const pages = { records: pgRecords, home: pgHome, budget: pgBudget, daily: pgDaily, out: pgOut, more: pgMore, card: pgCard, debts: pgDebts, save: pgSave, settings: pgSettings };
   const pg = (pages[ui.page] || pgHome)();
   const tab = ['card', 'debts', 'save', 'settings', 'records'].includes(ui.page) ? 'more' : ui.page;
   app.innerHTML = `<div class="top"><div class="ttl">${pg.eyebrow ? `<div class="eyebrow">${pg.eyebrow}</div>` : ''}<h1>${pg.title}</h1></div>${pg.back ? `<button class="round" data-a="go" data-p="more" aria-label="Back">‹</button>` : ''}${DEMO ? '<span class="pill warn">Demo</span>' : ''}</div>
    <main>${pg.html}</main>
-   <button class="fab" data-a="add" aria-label="Add">+</button>
+   ${ui.page === 'home' ? '' : '<button class="fab" data-a="add" aria-label="Add">+</button>'}
    <nav>${TABS.map(([k, e, l]) => `<button class="${tab === k ? 'on' : ''}" data-a="go" data-p="${k}"><span class="e">${e}</span>${l}</button>`).join('')}</nav>`;
   queueShared();
 }
 
 // ---------- HOME ----------
+function cashBox() {
+  const p = E.period(E.currentKey), inP = e => e.date >= p.start && e.date <= p.end;
+  const owed = E.owedTotal(), cash = E.dailyLeft() + E.hangLeft() - owed;
+  const out = [...E.K('daily'), ...E.K('hangout')].filter(inP).reduce((s, e) => s + +e.amount, 0), back = E.K('repay').filter(inP).reduce((s, e) => s + +e.amount, 0);
+  const total = cash + out - back, pct = total > 0 ? Math.max(0, Math.min(100, cash / total * 100)) : 0;
+  const who = E.owedPeople().filter(x => x.outstanding > 0.0004);
+  return `<div class="card" style="margin:12px 0;padding:16px 18px">
+   <div class="mute" style="font-size:14px;font-weight:600">💵 Cash in hand · daily & outings</div>
+   <div style="display:flex;align-items:baseline;gap:8px;margin-top:4px"><b class="n ${neg(cash)}" style="font-size:30px">${fmt(cash)}</b><span class="mute n" style="font-size:16px">of ${fmt(total)}</span></div>
+   <div style="height:8px;border-radius:4px;background:rgba(127,127,127,.18);margin:10px 0 8px;overflow:hidden"><div style="height:100%;width:${pct}%;background:#22a05a;border-radius:4px"></div></div>
+   <div class="mute" style="font-size:13px">${owed > 0.0004 ? `Waiting for <b class="n">${fmt(owed)}</b> from ${who.map(x => esc(x.name)).join(', ')}. Goes up when they pay you.` : 'Nobody owes you anything right now.'}</div></div>`;
+}
 function pgHome() {
-  const k = E.currentKey, p = E.period(k), nk = addMonths(k, 1), np = E.period(nk);
-  const dLeft = E.dailyLeft(), days = E.dailyDaysLeft(), oLeft = E.hangLeft(), c = E.cardSummary();
-  const totalSaved = E.goals().reduce((a, g) => a + E.goalSim(g, E.today).balance, 0);
-  const debts = E.liabs().map(l => E.liabStatus(l.id)).filter(l => l.remaining > 0.0004);
-  const owed = E.owedTotal(), toPay = dayDiff(E.today, np.start), elapsed = dayDiff(p.start, E.today) + 1;
-  const L = E.linesFor(k), chkKeys = L.lines.filter(l => l.fromSal > 0.0004).map(l => `${k}|${l.id}|sal`).concat(L.lines.filter(l => l.fromSub > 0.0004).map(l => `${k}|${l.id}|sub`));
-  const done = chkKeys.filter(x => st.checks[x]).length;
-  const payday = E.today === p.start || E.today === p.subsidy || (done < chkKeys.length && dayDiff(p.start, E.today) <= 3);
-  const nh = E.nextHangDay();
-  const recent = [...E.K('daily').map(e => ({ ...e, ic: '☕️', t: nt(e.note) || 'Daily spending' })), ...E.K('hangout').map(e => ({ ...e, ic: '🌙', t: nt(e.note) || 'Outing' })), ...E.K('cardExp').map(e => ({ ...e, ic: '💳', t: e.desc || e.cat }))]
-    .filter(e => e.date >= E.S.trackStart && e.date >= p.start)
-    .sort((a, b) => a.date < b.date ? 1 : a.date > b.date ? -1 : 0).slice(0, 5);
-  const hr = new Date().getHours();
-  return { eyebrow: niceDateY(E.today), title: `<span style="font-size:28px">Good ${hr < 12 ? 'morning' : hr < 17 ? 'afternoon' : 'evening'}${firstName() ? ', ' + esc(firstName()) : ''}</span>`, html: `
-  <div class="card tap" data-a="go" data-p="budget" style="padding:16px 18px">
-   <div style="display:flex;justify-content:space-between;align-items:baseline"><b style="font-size:17px">💼 Next salary ${daysWord(toPay)}</b><span class="mute" style="font-size:14px">${niceDate(np.start)}</span></div>
-   <div class="bar"><i style="width:${Math.min(100, elapsed / p.days * 100)}%;background:var(--plan)"></i></div>
-   <div class="mute" style="font-size:13.5px">Day ${elapsed} of ${p.days} of your ${monthLabel(k)} salary</div></div>
-  ${payday ? `<div class="note good tap" data-a="go" data-p="budget" data-v="check"><b>Payday checklist:</b> ${done} of ${chkKeys.length} budgets moved. Tap to tick them off →</div>` : ''}
-  <div class="tiles">
-   <div class="tile wide tap" data-a="go" data-p="daily" style="min-height:0"><div class="tl">Left until payday · daily + outings</div><div class="tv n ${neg(dLeft + oLeft)}" style="font-size:30px">${fmt(dLeft + oLeft)}</div><div class="ts">Next salary ${niceDate(np.start)} · ${daysWord(toPay)}</div></div>
-   <div class="tile tap" data-a="go" data-p="daily"><div class="ic bg-daily">☕️</div><div class="tl">Daily · left until payday</div><div class="tv n ${neg(dLeft)}">${fmt(dLeft)}</div><div class="ts">Today: ${fmt(E.dailyBal())}</div></div>
-   <div class="tile tap" data-a="go" data-p="out"><div class="ic bg-out">🌙</div><div class="tl">Outings · left until payday</div><div class="tv n ${neg(oLeft)}">${fmt(oLeft)}</div><div class="ts">Today: ${fmt(E.hangBal())}</div></div>
-   <div class="tile tap" data-a="go" data-p="card"><div class="ic bg-card">💳</div><div class="tl">Owed on card</div><div class="tv n">${fmt(c.total)}</div><div class="ts">${c.due ? `Due ${niceDate(c.due)} · ${c.daysToDue}d` : ''}</div></div>
-   <div class="tile tap" data-a="go" data-p="save"><div class="ic bg-save">🐷</div><div class="tl">Saved</div><div class="tv n">${fmt(totalSaved)}</div><div class="ts">${E.goals().length} savings pots</div></div>
-   ${debts.length ? `<div class="tile wide tap" data-a="go" data-p="debts"><div style="display:flex;gap:12px;align-items:center"><div class="ic bg-debt" style="margin:0">📉</div><div class="tl" style="flex:1">What I still owe</div></div>
-     ${debts.map(d => `<div class="kv" style="margin-top:6px"><span>${esc(shortName(d))}</span><b class="n">${fmt(d.remaining)}</b></div>`).join('')}</div>` : ''}
-   ${owed > 0.0004 ? `<div class="tile wide tap" data-a="go" data-p="daily"><div style="display:flex;gap:12px;align-items:center"><div class="ic bg-daily" style="margin:0">🤝</div><div class="tl" style="flex:1">People owe me</div><b class="n" style="font-size:20px">${fmt(owed)}</b></div></div>` : ''}
-  </div>
-  <div class="sec"><h2>Latest this salary</h2></div>
-  <div class="list">${recent.map(e => `<div class="item tap" data-a="edit" data-id="${e.id}"><div class="ic">${e.ic}</div><div class="tx"><div class="t1">${esc(e.t)}</div><div class="t2">${niceDate(e.date)}</div></div><div class="am">${N(e.amount)}</div></div>`).join('') || `<div class="empty">${E.today < E.S.trackStart ? `Starts with your December salary on ${niceDate(E.S.trackStart)}.` : 'Nothing yet — tap + to add.'}</div>`}</div>` };
+  const k = E.currentKey, p = E.period(k), np = E.period(addMonths(k, 1));
+  const dLeft = E.dailyLeft(), oLeft = E.hangLeft(), dToday = E.dailyBal(), oToday = E.hangBal(), c = E.cardSummary();
+  const toPay = dayDiff(E.today, np.start), notYet = E.today < E.S.trackStart;
+  const L = E.linesFor(k), keys = [...L.lines.filter(l => l.fromSal > 0.0004).map(l => `${k}|${l.id}|sal`), ...(E.today >= p.subsidy ? L.lines.filter(l => l.fromSub > 0.0004).map(l => `${k}|${l.id}|sub`) : [])];
+  const undone = keys.filter(x => !st.checks[x]).length;
+  const alerts = [];
+  if (undone && (dayDiff(p.start, E.today) <= 3 || (E.today >= p.subsidy && dayDiff(p.subsidy, E.today) <= 3))) alerts.push(`<div class="note good tap" data-a="go" data-p="budget" data-v="check">💼 <b>Payday:</b> ${undone} budget${undone === 1 ? '' : 's'} still to move →</div>`);
+  if (c.due && c.daysToDue <= 3 && c.catTotal > 0.0004) alerts.push(`<div class="note tap" data-a="go" data-p="card">💳 <b>Card payment due ${c.daysToDue === 0 ? 'today' : daysWord(c.daysToDue)}</b> (${niceDate(c.due)}) →</div>`);
+  const recent = [...E.K('daily').map(e => ({ ...e, ic: '☕️', t: nt(e.note) || 'Daily spending' })), ...E.K('hangout').map(e => ({ ...e, ic: '🌙', t: nt(e.note) || 'Outing' }))]
+    .filter(e => e.date >= p.start).sort((a, b) => a.date < b.date ? 1 : a.date > b.date ? -1 : 0).slice(0, 5);
+  const nh = E.nextHangDay(addDays(E.today, 1)), tb = E.budgetOn(addDays(E.today, 1)).daily;
+  const pot = (cls, pg, ic, name, today, hint, add, addLabel) => `
+   <div class="hero ${cls}" style="margin:0;padding:16px 14px 14px;display:flex;flex-direction:column">
+    <div class="tap" data-a="go" data-p="${pg}" style="flex:1"><div class="k">${ic} ${name}</div><div class="v n" style="font-size:30px;margin-top:6px">${fmt(today)}</div>
+    <div class="s" style="font-size:13px;line-height:1.3">${hint}</div></div>
+    <button class="btn" style="margin-top:12px;background:rgba(255,255,255,.22);color:#fff;padding:11px;font-size:15px" data-a="${add}">＋ ${addLabel}</button></div>`;
+  const owedNow = E.owedTotal();
+  const dHint = notYet ? `Starts ${niceDate(E.S.trackStart)}` : dToday < 0 ? `Over by ${fmt(-dToday)}, carries to tomorrow` : tb ? `+${fmt(tb)} tomorrow` : 'Carries over';
+  const oHint = notYet ? `Starts ${niceDate(E.S.trackStart)}` : nh ? `+${fmt(E.periodSplit(E.periodKeyFor(nh)).share)} on ${niceDate(nh)}` : 'Carries over';
+  return { eyebrow: `${niceDateY(E.today)} · payday ${daysWord(toPay)}`, title: `Hi${firstName() ? ' ' + esc(firstName()) : ''}`, html: `
+  ${alerts.join('')}
+  ${notYet ? '' : cashBox()}
+  <div class="eyebrow" style="margin:18px 4px 8px">Today</div>
+  <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+  ${pot('c-daily', 'daily', '☕️', 'Daily', dToday, dHint, 'addDaily', 'Spending')}
+  ${pot('c-out', 'out', '🌙', 'Outings', oToday, oHint, 'addOut', 'Outing')}</div>
+  <div class="eyebrow" style="margin:22px 4px 8px">At a glance</div>
+  ${glance(c)}
+  <div style="height:40px"></div>` };
+}
+function glance(c) {
+  const saved = E.goals().reduce((s, g) => s + E.goalSim(g, E.today).balance, 0);
+  const debts = E.liabs().filter(L => !L.onCard).map(L => E.liabStatus(L.id).remaining).reduce((s, x) => s + x, 0);
+  const t = (pg, ic, label, v, sub, col) => `<div class="tile tap" data-a="go" data-p="${pg}" style="padding:14px 12px"><div style="font-size:22px">${ic}</div><div class="tl" style="margin-top:6px">${label}</div><div class="tv n" style="font-size:19px;color:${col}">${fmt(v)}</div><div class="ts">${sub}</div></div>`;
+  return `<div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px">
+   ${t('card', '💳', 'Card', c.total, c.due ? `due ${niceDate(c.due)}` : 'nothing due', '#e8750a')}
+   ${t('save', '💰', 'Saved', saved, 'as of today', '#1f9d55')}
+   ${t('debts', '📉', 'I owe', debts, E.liabs().filter(L => !L.onCard).map(L => esc(L.name)).join(', ') || 'nothing', '#d93b3b')}</div>`;
 }
 const shortName = l => l.name.replace(/\s*\(.*\)/, '');
 
@@ -319,9 +338,9 @@ function balTable(rows, cols, tapAct) {
 function pgDaily() {
   const notYet = E.today < E.S.trackStart, sk = E.periodKeyFor(E.S.trackStart);
   const today = E.today, bal = E.dailyBal(); let left = E.dailyLeft(); const days = E.dailyDaysLeft(), owed = E.owedTotal();
-  const b = E.budgetOn(today).daily, spentToday = E.K('daily').filter(e => e.date === today).reduce((a, e) => a + +e.amount, 0);
+  const b = E.budgetOn(today).daily, spentToday = E.spentDaily(today, today);
   const tomorrow = addDays(today, 1), tb = E.budgetOn(tomorrow).daily;
-  const people = E.owedPeople();
+  const allPeople = E.owedPeople(), people = allPeople.filter(p => p.outstanding > 0.0004), settled = allPeople.filter(p => p.outstanding <= 0.0004);
   const k = ui.dailyKey || (notYet ? sk : E.currentKey), rows = E.dailyRows(k);
   if (notYet) { left = E.periodSplit(sk).dailyTotal; }
   const sentence = notYet ? `Daily tracking starts with your December salary on <b>${niceDate(E.S.trackStart)}</b>.` : bal >= 0 ? `You can still spend this today. Whatever is left carries to tomorrow${tb ? `, which adds ${fmt(tb)} → <b>${fmt(bal + tb)}</b>` : ''}.`
@@ -337,8 +356,9 @@ function pgDaily() {
    <div class="tile"><div class="tl">Per day until payday</div><div class="tv n ${neg(left)}">${left >= 0 && days ? fmt(left / days) : '–'}</div><div class="ts">${days} day${days === 1 ? '' : 's'} left incl. today</div></div>`}
   </div>
   <button class="btn c-daily" data-a="addDaily">＋ Add daily spending</button>
-  ${people.length ? `<div class="sec"><h2>🤝 Owed to me</h2></div><div class="list">${people.map(p => `<div class="item tap" data-a="person" data-n="${esc(p.name)}"><div class="ic bg-daily">${esc(p.name[0].toUpperCase())}</div><div class="tx"><div class="t1">${esc(p.name)}</div><div class="t2">${p.outstanding > 0.0004 ? 'Tap to mark paid, edit or cancel' : 'Settled ✓ · tap to view'}</div></div><div class="am">${p.outstanding > 0.0004 ? N(p.outstanding) : '<span class="mute">0.000</span>'}</div><span class="chev">›</span></div>`).join('')}</div>
-   ${owed > 0.0004 ? `<p class="mute" style="font-size:14px;margin:6px">If everyone pays you back, today's balance would be <b class="n">${fmt(bal + owed)}</b>.</p>` : ''}` : ''}
+  ${people.length ? `<div class="sec"><h2>🤝 Waiting to be paid back</h2><b class="n" style="font-size:17px">${fmt(owed)}</b></div>
+   <div class="list">${people.map(p => `<div class="item tap" data-a="person" data-n="${esc(p.name)}"><div class="ic bg-daily">${esc(p.name[0].toUpperCase())}</div><div class="tx"><div class="t1">${esc(p.name)}</div><div class="t2">Tap when they pay you back</div></div><div class="am">${N(p.outstanding)}</div><span class="chev">›</span></div>`).join('')}</div>` : ''}
+  ${settled.length ? `<p class="center" style="margin:8px 0"><button class="lnk" style="border:0;background:none;color:var(--mute);font-size:14px" data-a="settled">Settled (${settled.length}) ›</button></p>` : ''}
   <div class="sec"><h2>📅 Day by day</h2></div>
   <div class="persw"><button data-a="dper" data-d="-1">‹</button><div class="pc"><b>${monthLabel(k)} salary</b><span>${niceDate(E.period(k).start)} → ${niceDate(E.period(k).end)}</span></div><button data-a="dper" data-d="1">›</button></div>
   ${balTable(tr, ['Day', 'Allowance', 'Spent', 'Balance'])}
@@ -350,7 +370,7 @@ function dailyForm(e = {}) {
     { name: 'amount', label: 'How much did you pay?', type: 'money', value: e.amount, big: true },
     { name: 'note', label: 'What for? (optional)', value: e.note || '', ph: 'Coffee, lunch…' },
     { name: 'date', label: 'Date', type: 'date', value: e.date || E.today },
-    { name: 'owes', type: 'check', text: 'Someone owes me for part of this', value: !!e.owedBy, live: v => { show('owedBy', v.owes); show('owedAmt', v.owes); } },
+    { name: 'owes', type: 'check', text: 'Someone owes me for part of this', value: !!e.owedBy, live: v => { show('owedBy', v.owes); show('owedAmt', v.owes); hint('owedAmt', v.owes && v.amount > 0 && v.owedAmt >= 0 ? `Only your share, <b>${fmt(Math.max(0, v.amount - (v.owedAmt || 0)))}</b>, comes off your daily balance.` : ''); } },
     { name: 'owedBy', label: 'Who?', value: e.owedBy || '', ph: people.join(', ') || 'Name' },
     { name: 'owedAmt', label: 'How much do they owe you?', type: 'money', value: e.owedAmt }],
     onSave: async v => {
@@ -365,12 +385,20 @@ function repayForm(r = {}, person) {
   const people = E.owedPeople().filter(p => p.outstanding > 0.0004 || p.name === r.person);
   if (!people.length) return toast('Nobody owes you right now');
   const who = r.person || person || people[0].name;
-  form({ title: 'Got money back', color: 'c-daily', lead: 'It goes back into your daily money.', fields: [
+  form({ title: 'Got money back', color: 'c-daily', lead: 'Your daily balance stays the same (it never counted). Your cash in hand goes back up.', fields: [
     { name: 'amount', label: 'How much did you get?', type: 'money', value: r.amount ?? people.find(p => p.name === who)?.outstanding, big: true },
     { name: 'person', label: 'From', type: 'select', options: people.map(p => [p.name, `${p.name} (owes ${fmt(p.outstanding)})`]), value: who },
     { name: 'date', label: 'Date', type: 'date', value: r.date || E.today }],
     onSave: async v => { if (need(v.amount > 0, 'Enter the amount')) return false; const x = { kind: 'repay', person: v.person, date: v.date || E.today, amount: v.amount }; r.id ? await api.update(r.id, x) : await api.add(x); toast('Saved ✓'); },
     onDelete: r.id ? () => askDel('this repayment', () => api.remove(r.id)) : null });
+}
+function writeoffForm(w = {}, person) {
+  const p = E.owedPeople().find(x => x.name === (w.person || person));
+  form({ title: "They won't pay", color: 'c-daily', lead: `The amount becomes your own daily spending on that day.`, fields: [
+    { name: 'amount', label: 'Amount to count as my spending', type: 'money', value: w.amount ?? p?.outstanding, big: true },
+    { name: 'date', label: 'Date', type: 'date', value: w.date || E.today }],
+    onSave: async v => { if (need(v.amount > 0, 'Enter the amount')) return false; const x = { kind: 'writeoff', person: w.person || person, date: v.date || E.today, amount: v.amount }; w.id ? await api.update(w.id, x) : await api.add(x); toast('Saved ✓'); },
+    onDelete: w.id ? () => askDel('this', () => api.remove(w.id)) : null });
 }
 function personSheet(name) {
   const p = E.owedPeople().find(x => x.name === name); if (!p) { closeSheet(); return; }
@@ -379,8 +407,9 @@ function personSheet(name) {
    <div class="sec" style="margin-top:4px"><h2 style="font-size:16px">You paid for them</h2></div>
    <div class="list">${p.entries.map(e => `<div class="item"><div class="ic">☕️</div><div class="tx tap" data-a="edit" data-id="${e.id}"><div class="t1">${fmt(e.owedAmt)} owed</div><div class="t2">${niceDate(e.date)} · ${esc(nt(e.note) || 'Daily spending')} (${fmt(e.amount)})</div></div>${mini('unowe', e.id, 'Cancel')}</div>`).join('') || '<div class="empty">Nothing</div>'}</div>
    ${p.repays.length ? `<div class="sec"><h2 style="font-size:16px">They paid you back</h2></div><div class="list">${p.repays.map(r => `<div class="item"><div class="ic">↩︎</div><div class="tx tap" data-a="edit" data-id="${r.id}"><div class="t1">${fmt(r.amount)}</div><div class="t2">${niceDate(r.date)}</div></div>${mini('rmItem', r.id, 'Delete')}</div>`).join('')}</div>` : ''}
-   <p class="mute" style="font-size:13px;margin:6px">"Cancel" keeps the spending but removes the amount they owe. Tap a line to edit it.</p>
-   ${p.outstanding > 0.0004 ? `<button class="btn c-daily" data-a="repayP" data-n="${esc(name)}">They paid me</button><div style="height:10px"></div>` : ''}
+   <p class="mute" style="font-size:13px;margin:6px">What they owe isn't counted in your daily balance. "Cancel" makes the whole amount your own spending. Tap a line to edit it.</p>
+   ${(p.writeoffs || []).length ? `<div class="sec"><h2 style="font-size:16px">Counted as my spending</h2></div><div class="list">${p.writeoffs.map(w => `<div class="item"><div class="ic">✖️</div><div class="tx tap" data-a="edit" data-id="${w.id}"><div class="t1">${fmt(w.amount)}</div><div class="t2">${niceDate(w.date)} · they won't pay</div></div>${mini('rmItem', w.id, 'Delete')}</div>`).join('')}</div>` : ''}
+   ${p.outstanding > 0.0004 ? `<div class="row2"><button class="btn soft" data-a="writeoff" data-n="${esc(name)}">They won't pay</button><button class="btn c-daily" data-a="repayP" data-n="${esc(name)}">They paid me</button></div>` : ''}
    <div class="row2" style="margin-top:0"><button class="btn soft" data-a="close">Close</button><button class="btn danger" data-a="clearPerson" data-n="${esc(name)}">Clear all for ${esc(name)}</button></div>`);
 }
 function daySheet(d) {
@@ -462,18 +491,19 @@ function queueShared() {
 // ---------- MORE ----------
 function pgMore() {
   const c = E.cardSummary(), saved = E.goals().reduce((a, g) => a + E.goalSim(g, E.today).balance, 0);
-  const owe = E.liabs().reduce((a, l) => a + E.liabStatus(l.id).remaining, 0);
+  const owe = E.liabs().filter(l => !l.onCard).reduce((a, l) => a + E.liabStatus(l.id).remaining, 0);
   const it = (p, ic, bg, t, s, v) => `<div class="item tap" data-a="go" data-p="${p}"><div class="ic ${bg}">${ic}</div><div class="tx"><div class="t1">${t}</div><div class="t2">${s}</div></div>${v != null ? `<div class="am">${N(v)}</div>` : ''}<span class="chev">›</span></div>`;
-  return { title: 'More', html: `<div class="list">${it('card', '💳', 'bg-card', 'Credit card', c.due ? `Due ${niceDate(c.due)}` : 'Purchases and payments', c.total)}${it('debts', '📉', 'bg-debt', 'What I owe', 'iPhone and loan from Bayan', owe)}${it('save', '🐷', 'bg-save', 'Savings', 'Pots and how much you will have', saved)}</div>
+  return { title: 'More', html: `<div class="list">${it('card', '💳', 'bg-card', 'Credit card', c.due ? `Due ${niceDate(c.due)}` : 'Purchases and payments', c.total)}${it('debts', '📉', 'bg-debt', 'What I owe', 'Loan from Bayan', owe)}${it('save', '💰', 'bg-save', 'Savings', 'Pots and how much you will have', saved)}</div>
    <div class="list">${it('records', '🗂️', '', 'All my entries', 'Find, edit or delete anything', null)}${it('settings', '⚙️', '', 'Settings', 'Sharing, pay days, card, backup', null)}</div>` };
 }
 
 // ---------- ALL RECORDS ----------
-const REC = { daily: ['☕️', 'Daily'], hangout: ['🌙', 'Outing'], repay: ['🤝', 'Paid back'], cardExp: ['💳', 'Card purchase'], cardPay: ['✅', 'Card payment'], liabPay: ['📉', 'Debt payment'], goalOut: ['🐷', 'Savings out'] };
+const REC = { daily: ['☕️', 'Daily'], hangout: ['🌙', 'Outing'], repay: ['🤝', 'Paid back'], writeoff: ['✖️', 'Won\'t pay'], cardExp: ['💳', 'Card purchase'], cardPay: ['✅', 'Card payment'], liabPay: ['📉', 'Debt payment'], goalOut: ['💰', 'Savings out'] };
 function recTitle(e) {
   if (e.kind === 'daily') return (nt(e.note) || 'Daily spending') + (e.owedBy ? ` · ${e.owedBy} owes ${fmt(e.owedAmt)}` : '');
   if (e.kind === 'hangout') return nt(e.note) || 'Outing';
   if (e.kind === 'repay') return `${e.person} paid back`;
+  if (e.kind === 'writeoff') return `${e.person} won't pay`;
   if (e.kind === 'cardExp') return e.desc ? `${e.desc} · ${e.cat}` : e.cat;
   if (e.kind === 'cardPay') return `Paid off ${e.cat} (${e.type})`;
   if (e.kind === 'liabPay') return shortName(E.liabs().find(l => l.id === e.liab) || { name: 'Debt' });
@@ -504,7 +534,7 @@ function pgCard() {
   let body = '';
   if (ui.cardView === 'owe') {
     body = `<div class="list">${owing.map(r => `<div class="item"><div class="ic bg-card">${CAT_IC[r.name] || '💳'}</div><div class="tx"><div class="t1">${esc(r.name)}</div><div class="t2">${r.month ? `${fmt(r.month)} spent this month` : 'Nothing new this month'}${+r.cap ? ` · limit ${fmt(r.cap)}` : ''}</div></div><div class="am">${N(r.owing)}</div></div>`).join('')}
-     ${c.cardLiabs.map(l => `<div class="item tap" data-a="go" data-p="debts"><div class="ic bg-debt">📱</div><div class="tx"><div class="t1">${esc(shortName(l))}</div><div class="t2">Paying it off monthly</div></div><div class="am">${N(l.remaining)}</div><span class="chev">›</span></div>`).join('')}</div>
+     ${c.cardLiabs.map(l => { const s = E.liabStatus(l.id); return `<div class="item tap" data-a="cardLiab" data-l="${l.id}"><div class="ic bg-debt">📱</div><div class="tx"><div class="t1">${esc(shortName(l))}</div><div class="t2">${Math.round(s.pct * 100)}% paid${s.payoff ? ` · done by ${s.payoff}` : ''} · tap to pay</div></div><div class="am">${N(l.remaining)}</div><span class="chev">›</span></div>`; }).join('')}</div>
      ${clear.length ? `<p class="mute" style="font-size:14px;margin:8px 6px">✓ Nothing owed for ${clear.map(r => esc(r.name)).join(', ')}</p>` : ''}`;
   } else if (ui.cardView === 'act') {
     const act = [...E.K('cardExp').map(e => ({ ...e, pay: false })), ...E.K('cardPay').map(p => ({ ...p, pay: true }))].sort((a, b) => a.date < b.date ? 1 : a.date > b.date ? -1 : 0);
@@ -549,7 +579,9 @@ function cardPayForm(p = {}) {
 
 // ---------- WHAT I OWE ----------
 function pgDebts() {
-  return { title: 'What I owe', back: true, html: E.liabs().map(L => {
+  return { title: 'What I owe', back: true, html: E.liabs().filter(L => !L.onCard).map(liabBlock).join('') + `<button class="btn soft" data-a="editLiab" data-l="">＋ Add something I owe</button>` };
+}
+function liabBlock(L) { {
     const s = E.liabStatus(L.id), left = s.sched.filter(x => !x.paid).length;
     const sentence = s.remaining <= 0.0004 ? '🎉 All paid off!' : L.auto ? `${left} payment${left === 1 ? '' : 's'} of ${fmt(s.sched.find(x => !x.paid)?.amount || 0)} left · done with the ${s.payoff}` : `Paid ${fmt(s.paid)} so far${s.payoff ? ` · at your average pace, done by ${s.payoff}` : ''}`;
     return `<div class="hero ${L.onCard ? 'c-card' : 'c-debt'}"><div class="k">${L.onCard ? '📱' : '🤝'} ${esc(L.name)}</div><div class="v n">${fmt(s.remaining)}<small>BD left</small></div>
@@ -558,16 +590,15 @@ function pgDebts() {
         ${s.manual.map(p => `<div class="item tap" data-a="edit" data-id="${p.id}"><div class="ic">➕</div><div class="tx"><div class="t1">Extra payment</div><div class="t2">${niceDateY(p.date)}</div></div><div class="am">${N(p.amount)}</div></div>`).join('')}</div>
         <div class="row2"><button class="btn soft" data-a="addLiabPay" data-l="${L.id}">＋ Extra payment</button><button class="btn soft" data-a="editLiab" data-l="${L.id}">Edit</button></div>`
       : `<div class="row2"><button class="btn ${L.onCard ? 'c-card' : 'c-debt'}" data-a="addLiabPay" data-l="${L.id}">＋ Payment</button><button class="btn soft" data-a="editLiab" data-l="${L.id}">Edit</button></div>
-        <div class="list">${[...s.manual].reverse().map(p => `<div class="item tap" data-a="edit" data-id="${p.id}"><div class="ic">✓</div><div class="tx"><div class="t1">${monthLabel(p.date.slice(0, 7))}</div><div class="t2">${p.fromGoal ? '🐷 From ' + esc(E.goals().find(g => g.id === p.fromGoal)?.name || 'savings') : esc(nt(p.note) || niceDateY(p.date))}</div></div><div class="am">${N(p.amount)}</div></div>`).join('') || '<div class="empty">No payments yet</div>'}</div>`}
+        <div class="list">${[...s.manual].reverse().map(p => `<div class="item tap" data-a="edit" data-id="${p.id}"><div class="ic">✓</div><div class="tx"><div class="t1">${monthLabel(p.date.slice(0, 7))}</div><div class="t2">${p.fromGoal ? '💰 From ' + esc(E.goals().find(g => g.id === p.fromGoal)?.name || 'savings') : esc(nt(p.note) || niceDateY(p.date))}</div></div><div class="am">${N(p.amount)}</div></div>`).join('') || '<div class="empty">No payments yet</div>'}</div>`}
      <div style="height:14px"></div>`;
-  }).join('') + `<button class="btn soft" data-a="editLiab" data-l="">＋ Add something I owe</button>` };
-}
+  } }
 function liabPayForm(id, p = {}) {
   const L = E.liabs().find(l => l.id === (p.liab || id)), gs = E.goals();
   const def = p.id ? (p.fromGoal || '') : '';
   form({ title: shortName(L), color: L.onCard ? 'c-card' : 'c-debt', lead: p.id ? 'Edit payment' : 'Record a payment', fields: [
     { name: 'amount', label: 'Amount paid', type: 'money', value: p.amount, big: true },
-    { name: 'fromGoal', label: 'Paid from', type: 'select', options: [['', 'My normal money'], ...gs.map(g => [g.id, `🐷 ${g.name} (has ${fmt(E.goalSim(g, E.today).balance)})`])], value: def, hint: 'If you pick a savings pot, the amount comes out of it.' },
+    { name: 'fromGoal', label: 'Paid from', type: 'select', options: [['', 'My normal money'], ...gs.map(g => [g.id, `💰 ${g.name} (has ${fmt(E.goalSim(g, E.today).balance)})`])], value: def, hint: 'If you pick a savings pot, the amount comes out of it.' },
     { name: 'date', label: 'Date', type: 'date', value: p.date || E.today }],
     onSave: async v => { if (need(v.amount > 0, 'Enter the amount')) return false; const x = { kind: 'liabPay', liab: L.id, date: v.date || E.today, amount: v.amount, note: p.note || '' }; if (v.fromGoal) x.fromGoal = v.fromGoal; else if (p.id) x.fromGoal = undefined; p.id ? await api.update(p.id, x) : await api.add(x); toast('Payment saved ✓'); },
     onDelete: p.id ? () => askDel('this payment', () => api.remove(p.id)) : null });
@@ -598,7 +629,7 @@ function pgSave() {
    ${now.map(({ g, s }) => {
     const nxt = E.goalContribFor(g, E.currentKey) || E.goalContribFor(g, nk), pend = pending(s), due = s.nextDue || g.due, pct = g.mode === 'target' ? Math.max(0, Math.min(1, s.balance / g.target)) : null;
     const line = g.mode === 'target' ? `Saving <b>${fmt(nxt)}</b> each salary to have <b>${fmt(g.target)}</b> by ${niceDateY(due)}${g.repeat ? ' (every year)' : ''}` : `Saving <b>${fmt(nxt)}</b> every salary${g.note ? ' · ' + esc(g.note) : ''}`;
-    return `<div class="card tap" data-a="goal" data-id="${g.id}"><div style="display:flex;align-items:center;gap:10px"><div class="ic bg-save" style="width:36px;height:36px;border-radius:12px;display:grid;place-items:center">🐷</div><b style="flex:1;font-size:17px">${esc(g.name)}</b><b class="n ${neg(s.balance)}" style="font-size:20px">${fmt(s.balance)}</b></div>
+    return `<div class="card tap" data-a="goal" data-id="${g.id}"><div style="display:flex;align-items:center;gap:10px"><div class="ic bg-save" style="width:36px;height:36px;border-radius:12px;display:grid;place-items:center">💰</div><b style="flex:1;font-size:17px">${esc(g.name)}</b><b class="n ${neg(s.balance)}" style="font-size:20px">${fmt(s.balance)}</b></div>
      ${pct != null ? `<div class="bar"><i style="width:${pct * 100}%;background:var(--save)"></i></div>` : '<div style="height:8px"></div>'}<div style="font-size:14px;color:var(--ink2)">${line}</div>${pend.length ? `<div style="font-size:13px;color:var(--mute);margin-top:4px">⏳ ${pend.map(e => `+${fmt(e.amount)} on ${niceDate(e.date)}`).join(', ')}</div>` : ''}</div>`;
   }).join('')}
    <button class="btn c-save" data-a="goalForm" data-id="">＋ New savings pot</button>
@@ -611,7 +642,7 @@ function pgSave() {
 function goalSheet(id) {
   const g = E.goals().find(x => x.id === id), s = E.goalSim(g, E.today), fut = E.goalSim(g, addDays(E.today, 400)).events.filter(e => e.date > E.today).slice(0, 12);
   const row = e => `<div class="item"><div class="tx"><div class="t1">${esc(e.note)}</div><div class="t2">${niceDateY(e.date)}</div></div><div class="am ${e.amount < 0 ? 'neg' : 'ok'} n">${e.amount > 0 ? '+' : ''}${fmt(e.amount)}</div></div>`;
-  sheet(`<h3>🐷 ${esc(g.name)}</h3><p class="lead">Has <b class="n">${fmt(s.balance)}</b> now</p>
+  sheet(`<h3>💰 ${esc(g.name)}</h3><p class="lead">Has <b class="n">${fmt(s.balance)}</b> now</p>
    <div class="sec" style="margin-top:8px"><h2 style="font-size:17px">Coming up</h2></div><div class="list">${fut.map(row).join('') || '<div class="empty">Nothing planned</div>'}</div>
    <div class="sec"><h2 style="font-size:17px">So far</h2></div><div class="list">${[...s.events].reverse().slice(0, 12).map(row).join('')}${+g.opening ? `<div class="item"><div class="tx"><div class="t1">Already saved before</div><div class="t2">${monthLabel(g.startPeriod)} salary</div></div><div class="am n">${fmt(g.opening)}</div></div>` : ''}</div>
    <div class="row2"><button class="btn soft" data-a="goalOut" data-id="${id}">Take money out</button><button class="btn c-save" data-a="goalForm" data-id="${id}">Edit pot</button></div>
@@ -726,10 +757,13 @@ document.addEventListener('click', async e => {
     case 'addRepay': return repayForm();
     case 'repayP': return repayForm({}, d.n);
     case 'person': return personSheet(d.n);
+    case 'writeoff': return writeoffForm({}, d.n);
+    case 'settled': { const ps = E.owedPeople().filter(p => p.outstanding <= 0.0004); return sheet(`<h3>Settled</h3><div class="list">${ps.map(p => `<div class="item tap" data-a="person" data-n="${esc(p.name)}"><div class="ic">✓</div><div class="tx"><div class="t1">${esc(p.name)}</div><div class="t2">Owed ${fmt(p.owed)} · paid back ${fmt(p.repaid)}</div></div><span class="chev">›</span></div>`).join('')}</div><button class="btn soft" style="margin-top:12px" data-a="close">Close</button>`); }
     case 'day': return daySheet(d.d);
     case 'addOut': return outForm();
     case 'addCardExp': return cardExpForm();
     case 'addCardPay': return cardPayForm();
+    case 'cardLiab': { const L = E.liabs().find(x => x.id === d.l); return L ? sheet(`<h3>📱 ${esc(shortName(L))}</h3><p class="lead">Part of what you owe on the card.</p>${liabBlock(L)}<button class="btn soft" data-a="close">Close</button>`) : null; }
     case 'addIphone': return liabPayForm(E.liabs().find(l => l.onCard)?.id || E.liabs()[0].id);
     case 'cardAll': ui.cardAll = true; return render();
     case 'addLiabPay': return liabPayForm(d.l);
@@ -739,7 +773,7 @@ document.addEventListener('click', async e => {
     case 'goalOut': return goalOutForm(d.id);
     case 'edit': {
       const it = byId(d.id); if (!it) return;
-      const f = { daily: dailyForm, repay: repayForm, hangout: outForm, cardExp: cardExpForm, cardPay: cardPayForm, liabPay: x => liabPayForm(x.liab, x), goalOut: x => goalOutForm(x.goal, x) }[it.kind];
+      const f = { daily: dailyForm, repay: repayForm, writeoff: writeoffForm, hangout: outForm, cardExp: cardExpForm, cardPay: cardPayForm, liabPay: x => liabPayForm(x.liab, x), goalOut: x => goalOutForm(x.goal, x) }[it.kind];
       return f && f(it);
     }
     case 'addViewer': return form({ title: 'Share Outings', lead: 'Bayan will only see the Outings page.', fields: [{ name: 'email', label: "Bayan's Google email", type: 'email' }], onSave: async v => { if (need(/@/.test(v.email), 'Enter an email')) return false; await api.setAccess({ ...st.access, viewers: [...new Set([...(st.access.viewers || []), v.email.trim().toLowerCase()])] }); lastShared = ''; toast('Shared ✓'); } });

@@ -63,23 +63,27 @@ export function makeEngine(state) {
   const accrued = (to, which) => memo(`acc${which}${to}`, () => { let t = 0; for (let d = S.trackStart; d <= to; d = addDays(d, 1)) t += budgetOn(d)[which]; return t; });
 
   // ---------- Daily ----------
-  const dailyExp = K('daily'), repays = K('repay'), hangExp = K('hangout');
-  const dailyBal = (to = today) => (+S.dailyOpening || 0) + accrued(to, 'daily') - sumBy(dailyExp.filter(e => e.date <= to), e => e.amount) + sumBy(repays.filter(e => e.date <= to), e => e.amount);
+  const dailyExp = K('daily'), repays = K('repay'), hangExp = K('hangout'), writeoffs = K('writeoff');
+  // only your own share counts; money someone owes you is a receivable, not spending (unless written off)
+  const own = e => (+e.amount || 0) - (e.owedBy ? (+e.owedAmt || 0) : 0);
+  const ownSpent = (pred) => sumBy(dailyExp.filter(pred), own) + sumBy(writeoffs.filter(pred), w => w.amount);
+  const dailyBal = (to = today) => (+S.dailyOpening || 0) + accrued(to, 'daily') - ownSpent(e => e.date <= to);
   const curEnd = () => period(currentKey).end;
-  const spentDaily = (from, to) => sumBy(dailyExp.filter(e => e.date >= from && e.date <= to), e => e.amount);
-  const dailyLeft = () => (+S.dailyOpening || 0) + accrued(curEnd(), 'daily') - sumBy(dailyExp, e => e.amount) + sumBy(repays, e => e.amount);
+  const spentDaily = (from, to) => ownSpent(e => e.date >= from && e.date <= to);
+  const dailyLeft = () => (+S.dailyOpening || 0) + accrued(curEnd(), 'daily') - ownSpent(() => true);
   const dailyDaysLeft = () => { let n = 0; for (let d = today; d <= curEnd(); d = addDays(d, 1)) if (!isHangSplit(d)) n++; return n; };
   const owedPeople = () => {
     const m = {};
     for (const e of dailyExp) if (e.owedBy && +e.owedAmt) { const k = e.owedBy.trim(); m[k] = m[k] || { name: k, owed: 0, repaid: 0, entries: [], repays: [] }; m[k].owed += +e.owedAmt; m[k].entries.push(e); }
     for (const r of repays) { const k = r.person.trim(); m[k] = m[k] || { name: k, owed: 0, repaid: 0, entries: [], repays: [] }; m[k].repaid += +r.amount; m[k].repays.push(r); }
-    return Object.values(m).map(p => ({ ...p, outstanding: r3(p.owed - p.repaid) }));
+    for (const w of writeoffs) { const k = w.person.trim(); m[k] = m[k] || { name: k, owed: 0, repaid: 0, entries: [], repays: [] }; m[k].written = (m[k].written || 0) + +w.amount; (m[k].writeoffs = m[k].writeoffs || []).push(w); }
+    return Object.values(m).map(p => ({ written: 0, writeoffs: [], ...p, outstanding: r3(p.owed - p.repaid - (p.written || 0)) }));
   };
   const owedTotal = () => sumBy(owedPeople(), p => Math.max(0, p.outstanding));
   const dailyRows = key => {
     const s = periodSplit(key);
     return s.days.filter(d => d >= S.trackStart).map(d => {
-      const b = budgetOn(d).daily, ex = dailyExp.filter(e => e.date === d), act = sumBy(ex, e => e.amount);
+      const b = budgetOn(d).daily, ex = dailyExp.filter(e => e.date === d), act = ownSpent(e => e.date === d);
       const past = d <= today || ex.length > 0;
       return { date: d, hang: isHangSplit(d), budget: b, actual: act, entries: ex, diff: past ? b - act : null, bal: past ? dailyBal(d) : null };
     });
@@ -243,5 +247,5 @@ export function makeEngine(state) {
       ahead: [k, addMonths(k, 1), addMonths(k, 2)].map(q => ({ label: period(q).label, start: period(q).start, end: period(q).end, rows: hangRows(q).map(r => ({ date: r.date, added: r3(r.added), spent: r3(r.spent) })) })) };
   };
 
-  return { S, today, items, hangRows, goalPlan, curEnd, dailyLeft, dailyDaysLeft, spentDaily, hangLeft, isHangSplit, period, periodKeyFor, currentKey, firstKey, planFor, versions, isHang, hangWd, periodSplit, budgetOn, dailyBal, owedPeople, owedTotal, dailyRows, hangBal, nextHangDay, hangDaysOf, liabs, liabStatus, liabPays, autoSchedule, goals, goalSim, goalOuts, goalContribFor, fixedMonthly, linesFor, cats, catOwing, cardSummary, cardMonth, sharedHangouts, K };
+  return { S, today, items, hangRows, goalPlan, curEnd, dailyLeft, dailyDaysLeft, spentDaily, hangLeft, isHangSplit, period, periodKeyFor, currentKey, firstKey, planFor, versions, isHang, hangWd, periodSplit, budgetOn, dailyBal, cashNow: () => dailyBal() - sumBy(owedPeople(), p => Math.max(0, p.outstanding)), owedPeople, owedTotal, dailyRows, hangBal, nextHangDay, hangDaysOf, liabs, liabStatus, liabPays, autoSchedule, goals, goalSim, goalOuts, goalContribFor, fixedMonthly, linesFor, cats, catOwing, cardSummary, cardMonth, sharedHangouts, K };
 }
