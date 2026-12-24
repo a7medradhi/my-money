@@ -224,8 +224,9 @@ function pgHome() {
    <div class="mute" style="font-size:13.5px">Day ${elapsed} of ${p.days} of your ${monthLabel(k)} salary</div></div>
   ${payday ? `<div class="note good tap" data-a="go" data-p="budget" data-v="check"><b>Payday checklist:</b> ${done} of ${chkKeys.length} budgets moved. Tap to tick them off →</div>` : ''}
   <div class="tiles">
-   <div class="tile tap" data-a="go" data-p="daily"><div class="ic bg-daily">☕️</div><div class="tl">Daily · today</div><div class="tv n ${neg(E.dailyBal())}">${fmt(E.dailyBal())}</div><div class="ts">${fmt(dLeft)} left until payday</div></div>
-   <div class="tile tap" data-a="go" data-p="out"><div class="ic bg-out">🌙</div><div class="tl">Outings · today</div><div class="tv n ${neg(E.hangBal())}">${fmt(E.hangBal())}</div><div class="ts">${nh ? `${niceDate(nh)} adds ${fmt(E.periodSplit(E.periodKeyFor(nh)).share)}` : ''}</div></div>
+   <div class="tile wide tap" data-a="go" data-p="daily" style="min-height:0"><div class="tl">Left until payday · daily + outings</div><div class="tv n ${neg(dLeft + oLeft)}" style="font-size:30px">${fmt(dLeft + oLeft)}</div><div class="ts">Next salary ${niceDate(np.start)} · ${daysWord(toPay)}</div></div>
+   <div class="tile tap" data-a="go" data-p="daily"><div class="ic bg-daily">☕️</div><div class="tl">Daily · left until payday</div><div class="tv n ${neg(dLeft)}">${fmt(dLeft)}</div><div class="ts">Today: ${fmt(E.dailyBal())}</div></div>
+   <div class="tile tap" data-a="go" data-p="out"><div class="ic bg-out">🌙</div><div class="tl">Outings · left until payday</div><div class="tv n ${neg(oLeft)}">${fmt(oLeft)}</div><div class="ts">Today: ${fmt(E.hangBal())}</div></div>
    <div class="tile tap" data-a="go" data-p="card"><div class="ic bg-card">💳</div><div class="tl">Owed on card</div><div class="tv n">${fmt(c.total)}</div><div class="ts">${c.due ? `Due ${niceDate(c.due)} · ${c.daysToDue}d` : ''}</div></div>
    <div class="tile tap" data-a="go" data-p="save"><div class="ic bg-save">🐷</div><div class="tl">Saved</div><div class="tv n">${fmt(totalSaved)}</div><div class="ts">${E.goals().length} savings pots</div></div>
    ${debts.length ? `<div class="tile wide tap" data-a="go" data-p="debts"><div style="display:flex;gap:12px;align-items:center"><div class="ic bg-debt" style="margin:0">📉</div><div class="tl" style="flex:1">What I still owe</div></div>
