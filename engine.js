@@ -137,33 +137,55 @@ export function makeEngine(state) {
     .sort((a, b) => a.date < b.date ? -1 : 1);
   const fixedMonthly = (g, key) => { let m = +g.monthly || 0; for (const h of [...(g.monthlyHist || [])].sort((a, b) => a.from < b.from ? -1 : 1)) if (h.from <= key) m = +h.amount; return m; };
   // Simulate a goal up to date `until` (inclusive). Contributions happen on each salary day.
-  const goalSim = (g, until) => memo(`gs${g.id}${until}`, () => {
+  const addYearS = s => { const [y, m, d] = s.split('-').map(Number); return ymd(y + 1, m, d); };
+  // 1) How much each salary period saves (amounts only). By the next salary day every earlier saving has arrived,
+  //    so the amounts do not depend on whether the money came with the salary or the subsidy.
+  const goalPlan = (g, untilKey) => memo(`gp${g.id}${untilKey}`, () => {
     let bal = +g.opening || 0, due = g.mode === 'target' ? g.due : null;
-    const contrib = {}, events = [], outs = goalOuts(g.id); let oi = 0;
-    const flush = limit => { // process events with date < limit (exclusive) or <= if inclusive
+    const contrib = {}, cash = [], outs = goalOuts(g.id); let oi = 0;
+    const flush = limit => {
       while (true) {
         const nextOut = oi < outs.length && outs[oi].date < limit ? outs[oi] : null;
         const cashDue = g.mode === 'target' && g.autoCash !== false && due && due < limit ? due : null;
         if (!nextOut && !cashDue) break;
-        if (cashDue && (!nextOut || cashDue <= nextOut.date)) {
-          bal -= +g.target; events.push({ date: cashDue, amount: -g.target, note: `Cashed out for ${g.name}` });
-          due = g.repeat ? addDays(addYearS(cashDue), 0) : null;
-        } else { bal -= +nextOut.amount; events.push({ date: nextOut.date, amount: -nextOut.amount, note: nextOut.note || 'Withdrawal' }); oi++; }
+        if (cashDue && (!nextOut || cashDue <= nextOut.date)) { bal -= +g.target; cash.push({ date: cashDue, amount: +g.target }); due = g.repeat ? addYearS(cashDue) : null; }
+        else { bal -= +nextOut.amount; oi++; }
       }
     };
-    for (let k = g.startPeriod, i = 0; i < 240; k = addMonths(k, 1), i++) {
-      const p = period(k); if (p.start > until) break;
-      flush(p.start);
+    for (let k = g.startPeriod, i = 0; i < 400 && k <= untilKey; k = addMonths(k, 1), i++) {
+      const p = period(k); flush(p.start);
       let c = 0;
       if (g.mode === 'fixed') c = fixedMonthly(g, k);
-      else if (due && p.start <= due) { let n = 0; for (let q = k; period(q).start <= due; q = addMonths(q, 1)) n++; c = Math.max(0, (+g.target - bal)) / n; }
-      c = r3(c); bal += c; contrib[k] = c; if (c) events.push({ date: p.start, amount: c, note: `${p.label} saving` });
+      else if (due) {
+        // only count salaries whose money (incl. the subsidy part) arrives before the money is needed
+        let tDue = due, have = bal;
+        if (p.subsidy > due) { if (g.repeat) { tDue = addYearS(due); have = bal - (+g.target); } else tDue = null; }
+        if (tDue) { let n = 0; for (let q = k; period(q).subsidy <= tDue && n < 400; q = addMonths(q, 1)) n++; c = n ? Math.max(0, +g.target - have) / n : 0; }
+      }
+      c = r3(c); bal += c; contrib[k] = c;
     }
-    flush(addDays(until, 1));
-    return { balance: bal, contrib, events, nextDue: due };
+    return { contrib, cash, nextDue: due };
   });
-  const addYearS = s => { const [y, m, d] = s.split('-').map(Number); return ymd(y + 1, m, d); };
-  const goalContribFor = (g, key) => key < g.startPeriod ? 0 : (goalSim(g, period(key).start).contrib[key] || 0);
+  const goalContribFor = (g, key) => key < g.startPeriod ? 0 : (goalPlan(g, key).contrib[key] || 0);
+  // 2) What the pot actually holds on a date: the salary part lands on salary day, the subsidy part on subsidy day.
+  const goalSim = (g, until) => memo(`gs${g.id}${until}`, () => {
+    const untilKey = periodKeyFor(until) < g.startPeriod ? g.startPeriod : periodKeyFor(until);
+    const plan = goalPlan(g, addMonths(untilKey, 1));
+    const ev = [];
+    for (const [k, c] of Object.entries(plan.contrib)) {
+      if (!c) continue; const p = period(k); const line = linesFor(k).lines.find(l => l.id === 'goal:' + g.id);
+      const sub = line ? Math.min(line.fromSub, c) : 0, sal = r3(c - sub);
+      if (sal > 0.0004) ev.push({ date: p.start, amount: sal, note: `${p.label} saving (from salary)` });
+      if (sub > 0.0004) ev.push({ date: p.subsidy, amount: r3(sub), note: `${monthLabel(k)} saving (from subsidy)` });
+    }
+    plan.cash.forEach(x => ev.push({ date: x.date, amount: -x.amount, note: `Cashed out for ${g.name}` }));
+    goalOuts(g.id).forEach(o => ev.push({ date: o.date, amount: -o.amount, note: o.note || 'Withdrawal' }));
+    ev.sort((a, b) => a.date < b.date ? -1 : a.date > b.date ? 1 : b.amount - a.amount);
+    const events = ev.filter(e => e.date <= until);
+    const balance = (+g.opening || 0) + events.reduce((a, e) => a + e.amount, 0);
+    let nextDue = g.mode === 'target' ? g.due : null; if (nextDue && g.repeat) while (nextDue < until) nextDue = addYearS(nextDue);
+    return { balance, contrib: plan.contrib, events, nextDue, future: ev.filter(e => e.date > until) };
+  });
 
   // ---------- Plan lines for a period (incl. generated goal lines) ----------
   const linesFor = key => memo('lf' + key, () => {
@@ -219,5 +241,5 @@ export function makeEngine(state) {
     const pd = hangDaysOf(k); return { balance: r3(hangBal()), periodLeft: r3(hangLeft()), rows: hangRows(k).map(r => ({ date: r.date, added: r3(r.added), spent: r3(r.spent), bal: r.bal == null ? null : r3(r.bal) })), periodTotal: r3(pd.reduce((a, d) => a + d.share, 0)), periodDays: pd.length, spentPeriod: r3(sumBy(hangExp.filter(e => e.date >= period(k).start && e.date <= period(k).end), e => e.amount)), nextDay: nd, nextShare: nd ? r3(periodSplit(periodKeyFor(nd)).share) : 0, weekday: WEEKDAYS[hangWd(today)], period: period(k).label, periodEnd: period(k).end, upcoming: hangDaysOf(k).filter(d => d.date >= today).map(d => ({ date: d.date, share: r3(d.share) })), recent };
   };
 
-  return { S, today, items, hangRows, curEnd, dailyLeft, dailyDaysLeft, spentDaily, hangLeft, isHangSplit, period, periodKeyFor, currentKey, firstKey, planFor, versions, isHang, hangWd, periodSplit, budgetOn, dailyBal, owedPeople, owedTotal, dailyRows, hangBal, nextHangDay, hangDaysOf, liabs, liabStatus, liabPays, autoSchedule, goals, goalSim, goalOuts, goalContribFor, fixedMonthly, linesFor, cats, catOwing, cardSummary, cardMonth, sharedHangouts, K };
+  return { S, today, items, hangRows, goalPlan, curEnd, dailyLeft, dailyDaysLeft, spentDaily, hangLeft, isHangSplit, period, periodKeyFor, currentKey, firstKey, planFor, versions, isHang, hangWd, periodSplit, budgetOn, dailyBal, owedPeople, owedTotal, dailyRows, hangBal, nextHangDay, hangDaysOf, liabs, liabStatus, liabPays, autoSchedule, goals, goalSim, goalOuts, goalContribFor, fixedMonthly, linesFor, cats, catOwing, cardSummary, cardMonth, sharedHangouts, K };
 }

@@ -86,7 +86,7 @@ async function signIn() {
 }
 
 // One-time fix: hangouts are tracked on their own from the Dec 2026 salary. Before that, all spending sat in daily (as in the Excel).
-let migrating = false;
+let migrating = false, cleaning = false;
 async function migrate() {
   if (migrating || !st.settings || st.settings.schema >= 4) return; migrating = true;
   try {
@@ -190,6 +190,7 @@ function render() {
   if (st.role === 'viewer') return renderViewer();
   if (!st.settings || !st.plans) { app.innerHTML = `<div class="splash"><div class="logo">BD</div><h2 style="margin:0">Let's set you up</h2><p>Bring in your budget plan and everything from your two Excel trackers.</p><button class="btn" style="max-width:320px" data-a="seed">Load my setup and history</button><button class="btn soft" style="max-width:320px" data-a="seedEmpty">Setup only, no history</button></div>`; return; }
   if (!(st.settings.schema >= 4)) { migrate(); }
+  else if (!cleaning) { const old = st.items.filter(i => ['daily', 'hangout', 'repay'].includes(i.kind) && i.date < st.settings.trackStart).map(i => i.id); if (old.length) { cleaning = true; api.batchRemove(old).finally(() => { cleaning = false; }); } }
   E = makeEngine({ settings: st.settings, plans: st.plans, items: st.items });
   const pages = { records: pgRecords, home: pgHome, budget: pgBudget, daily: pgDaily, out: pgOut, more: pgMore, card: pgCard, debts: pgDebts, save: pgSave, settings: pgSettings };
   const pg = (pages[ui.page] || pgHome)();
@@ -457,7 +458,9 @@ function recTitle(e) {
 }
 function pgRecords() {
   const f = ui.recFilter || 'all', q = (ui.recQ || '').toLowerCase();
-  let rs = st.items.filter(i => REC[i.kind] && (f === 'all' || i.kind === f));
+  const from = E.S.trackStart;
+  let rs = st.items.filter(i => REC[i.kind] && (f === 'all' || i.kind === f) && (ui.recOld || i.date >= from));
+  const older = st.items.filter(i => REC[i.kind] && i.date < from).length;
   if (q) rs = rs.filter(i => (recTitle(i) + ' ' + i.amount).toLowerCase().includes(q));
   rs.sort((x, y) => x.date < y.date ? 1 : x.date > y.date ? -1 : 0);
   const lim = ui.recAll ? rs.length : 60;
@@ -467,7 +470,8 @@ function pgRecords() {
    <div class="chips" style="padding-bottom:10px">${chips.map(([k, l]) => `<button class="chip" style="border:0;min-width:auto;${f === k ? 'background:var(--ink);color:var(--bg)' : ''}" data-a="recF" data-v="${k}"><b style="font-size:14px">${l}</b></button>`).join('')}</div>
    <div class="list">${rs.slice(0, lim).map(e => `<div class="item tap" data-a="edit" data-id="${e.id}"><div class="ic">${REC[e.kind][0]}</div><div class="tx"><div class="t1">${esc(recTitle(e))}</div><div class="t2">${niceDateY(e.date)} · ${REC[e.kind][1]}</div></div><div class="am">${N(e.amount)}</div><span class="chev">›</span></div>`).join('') || '<div class="empty">Nothing found</div>'}</div>
    ${rs.length > lim ? `<button class="btn soft" data-a="recAll">Show all ${rs.length}</button>` : ''}
-   <p class="mute center" style="font-size:13px">Tap any entry to edit or delete it.</p>` };
+   ${older && !ui.recOld ? `<button class="btn soft" data-a="recOld">Show ${older} older card & debt records (before ${niceDate(from)})</button>` : ''}
+   <p class="mute center" style="font-size:13px">Showing entries from ${ui.recOld ? 'all time' : niceDateY(from)}. Tap any entry to edit or delete it.</p>` };
 }
 
 // ---------- CARD ----------
@@ -560,13 +564,18 @@ function pgSave() {
   const pm = ui.projMonth || addMonths(E.today.slice(0, 7), 6), pmEnd = addDays(addMonths(pm, 1) + '-01', -1);
   const proj = gs.map(g => E.goalSim(g, pmEnd).balance), tot = now.reduce((a, x) => a + x.s.balance, 0);
   const ms = []; for (let q = E.today.slice(0, 7); q <= addMonths(E.today.slice(0, 7), 36); q = addMonths(q, 1)) ms.push(q);
+  // money from this salary that has not arrived yet (the subsidy part)
+  const nextSal = E.period(addMonths(E.currentKey, 1)).start;
+  const pending = s => (s.future || []).filter(e => e.amount > 0 && e.date < nextSal);
+  const byDate = {}; now.forEach(({ s }) => pending(s).forEach(e => byDate[e.date] = (byDate[e.date] || 0) + e.amount));
+  const pendTot = Object.values(byDate).reduce((x, y) => x + y, 0), pendTxt = Object.entries(byDate).map(([d, v]) => `${fmt(v)} with the ${d === E.period(E.currentKey).subsidy ? 'subsidy' : 'salary'} on ${niceDate(d)}`).join(', ');
   return { title: 'Savings', back: true, html: `
-   <div class="hero c-save"><div class="k">Saved in total</div><div class="v n">${fmt(tot)}<small>BD</small></div><div class="s">Next salary puts away <b>${fmt(gs.reduce((a, g) => a + E.goalContribFor(g, nk), 0))}</b> more.</div></div>
+   <div class="hero c-save"><div class="k">Saved as of today</div><div class="v n">${fmt(tot)}<small>BD</small></div><div class="s">What is in your savings today.${pendTot > 0.0004 ? ` <b>${fmt(pendTot)}</b> more is on its way: ${pendTxt}.` : ''}</div></div>
    ${now.map(({ g, s }) => {
-    const nxt = E.goalContribFor(g, nk), due = s.nextDue || g.due, pct = g.mode === 'target' ? Math.max(0, Math.min(1, s.balance / g.target)) : null;
+    const nxt = E.goalContribFor(g, E.currentKey) || E.goalContribFor(g, nk), pend = pending(s), due = s.nextDue || g.due, pct = g.mode === 'target' ? Math.max(0, Math.min(1, s.balance / g.target)) : null;
     const line = g.mode === 'target' ? `Saving <b>${fmt(nxt)}</b> each salary to have <b>${fmt(g.target)}</b> by ${niceDateY(due)}${g.repeat ? ' (every year)' : ''}` : `Saving <b>${fmt(nxt)}</b> every salary${g.note ? ' · ' + esc(g.note) : ''}`;
     return `<div class="card tap" data-a="goal" data-id="${g.id}"><div style="display:flex;align-items:center;gap:10px"><div class="ic bg-save" style="width:36px;height:36px;border-radius:12px;display:grid;place-items:center">🐷</div><b style="flex:1;font-size:17px">${esc(g.name)}</b><b class="n ${neg(s.balance)}" style="font-size:20px">${fmt(s.balance)}</b></div>
-     ${pct != null ? `<div class="bar"><i style="width:${pct * 100}%;background:var(--save)"></i></div>` : '<div style="height:8px"></div>'}<div style="font-size:14px;color:var(--ink2)">${line}</div></div>`;
+     ${pct != null ? `<div class="bar"><i style="width:${pct * 100}%;background:var(--save)"></i></div>` : '<div style="height:8px"></div>'}<div style="font-size:14px;color:var(--ink2)">${line}</div>${pend.length ? `<div style="font-size:13px;color:var(--mute);margin-top:4px">⏳ ${pend.map(e => `+${fmt(e.amount)} on ${niceDate(e.date)}`).join(', ')}</div>` : ''}</div>`;
   }).join('')}
    <button class="btn c-save" data-a="goalForm" data-id="">＋ New savings pot</button>
    <div class="sec"><h2>🔮 How much will I have?</h2></div>
@@ -679,6 +688,7 @@ document.addEventListener('click', async e => {
     case 'clearPerson': return askDel('', async () => { const p = E.owedPeople().find(x => x.name === d.n); for (const e of p.entries) await api.update(e.id, { owedBy: undefined, owedAmt: undefined }); for (const r of p.repays) await api.remove(r.id); }, t);
     case 'recF': ui.recFilter = d.v; return render();
     case 'recAll': ui.recAll = true; return render();
+    case 'recOld': ui.recOld = true; return render();
     case 'oper': ui.outKey = addMonths(ui.outKey || E.currentKey, +d.d); return render();
     case 'dper': ui.dailyKey = addMonths(ui.dailyKey || E.currentKey, +d.d); return render();
     case 'bview': ui.budgetView = d.v; return render();
